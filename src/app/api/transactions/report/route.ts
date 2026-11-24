@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { transactionReportSchema } from '@/lib/validators'
 import { consume } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
@@ -18,19 +18,11 @@ import { withLogging } from '@/lib/api-logger'
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    const token = authHeader.slice(7)
-
-    let payload
-    try {
-      payload = await verifyToken(token)
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = transactionReportSchema.safeParse(body)
@@ -43,7 +35,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     const { transactionId, category, message } = parsed.data
 
-    const rateLimit = consume(`report:${(payload as { userId: string }).userId}`, { limit: 5, windowMs: 60 * 60_000 })
+    const rateLimit = consume(`report:${userId}`, { limit: 5, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many reports. Please try again later.' },
@@ -54,7 +46,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     const transaction = await prisma.transaction.findFirst({
       where: {
         id: transactionId,
-        userId: (payload as { userId: string }).userId,
+        userId,
       },
     })
 
@@ -65,7 +57,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     const report = await prisma.transactionReport.create({
       data: {
         transactionId,
-        userId: (payload as { userId: string }).userId,
+        userId,
         category,
         message,
       },

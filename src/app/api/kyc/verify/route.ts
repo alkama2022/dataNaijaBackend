@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { kycSchema } from '@/lib/validators'
 import { verifyKycIdentity } from '@/lib/kyc'
+import { encrypt } from '@/lib/crypto'
 import { consume } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
@@ -18,18 +19,11 @@ import { writeAuditLog } from '@/lib/audit'
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-    const token = authHeader.slice(7)
-
-    let payload
-    try {
-      payload = await verifyToken(token)
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = kycSchema.safeParse(body)
@@ -41,7 +35,6 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     }
 
     const { type, id } = parsed.data
-    const userId = (payload as { userId: string }).userId
 
     const rateLimit = consume(`kyc:${userId}`, { limit: 3, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
@@ -82,11 +75,13 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       data: {
         kycVerified: true,
         kycType: type,
-        kycId: id,
+        kycId: encrypt(id),
       },
     })
 
     // Audit: verified — do NOT include the kycId value
+    // NOTE: kycId is stored AES-256-GCM encrypted (see src/lib/crypto.ts).
+    // Any future code that reads user.kycId for display must call decrypt(user.kycId).
     await writeAuditLog({
       actorType: 'customer',
       actorId: userId,

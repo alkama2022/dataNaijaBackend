@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { autoBuyCreateSchema } from '@/lib/validators'
 import { resolveInterval } from '@/lib/auto_buy/frequency'
 import {
@@ -22,19 +22,11 @@ import { withLogging } from '@/lib/api-logger'
  */
 export const GET = withLogging(async function GET(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
-
-    const userId = (payload as { userId: string }).userId
+    const { userId } = auth
 
     const schedules = await prisma.autoBuySchedule.findMany({
       // A customer only ever sees their own rules.
@@ -51,19 +43,11 @@ export const GET = withLogging(async function GET(request: NextRequest) {
 
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
-
-    const userId = (payload as { userId: string }).userId
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = autoBuyCreateSchema.safeParse(body)

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
@@ -14,23 +14,16 @@ export const GET = withLogging(async function GET(
 ) {
   const { params } = context as { params: { id: string } }
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-    const token = authHeader.slice(7)
-
-    let payload
-    try {
-      payload = await verifyToken(token)
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
+    const { userId } = auth
 
     const transaction = await prisma.transaction.findFirst({
       where: {
         id: params.id,
-        userId: (payload as { userId: string }).userId,
+        userId,
       },
     })
 

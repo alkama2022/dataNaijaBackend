@@ -74,14 +74,15 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         email,
         passwordHash,
         referralCode,
-        balance: 5000, // Starting balance matches Flutter MockData
+        balance: 0,
       },
     })
 
     const token = await signToken({
       userId: user.id as string,
       phone: user.phone,
-    } as { userId: string; phone: string })
+      tokenVersion: user.tokenVersion,
+    } as { userId: string; phone: string; tokenVersion: number })
 
     await writeAuditLog({
       actorType: 'customer',

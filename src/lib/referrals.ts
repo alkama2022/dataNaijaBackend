@@ -105,16 +105,25 @@ export async function creditReferralForPurchase(input: {
   }
 
   if (firstPurchase) {
-    await prisma.referral.create({
-      data: {
-        referrerId: referrer.id,
-        friendId: input.buyerId,
-        friendName: referrer.fullName,
-        friendStatus: 'Active',
-        earned: payout,
-        createdAt: new Date(),
-      },
-    })
+    try {
+      await prisma.referral.create({
+        data: {
+          referrerId: referrer.id,
+          friendId: input.buyerId,
+          friendName: referrer.fullName,
+          friendStatus: 'Active',
+          earned: payout,
+          createdAt: new Date(),
+        },
+      })
+    } catch (err: unknown) {
+      const prismaErr = err as { code?: string }
+      if (prismaErr?.code === 'P2002') {
+        // Race: another request already credited the first-purchase bonus
+        return { referrerId: referrer.id, friendId: input.buyerId, amount: 0, firstPurchase: true, skipped: true }
+      }
+      throw err
+    }
   } else if (existing) {
     await prisma.referral.update({
       where: { id: existing.id },

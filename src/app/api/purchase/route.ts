@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { purchaseSchema } from '@/lib/validators'
 import { PurchaseError, purchaseDataBundle } from '@/lib/purchases'
 import { creditReferralForPurchase } from '@/lib/referrals'
@@ -20,17 +20,11 @@ import { writeAuditLog } from '@/lib/audit'
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = purchaseSchema.safeParse(body)
@@ -42,7 +36,6 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     }
 
     const { network, type, dataType, phone, planId } = parsed.data
-    const userId = (payload as { userId: string }).userId
 
     const rateLimit = consume(`purchase:${userId}`, { limit: 5, windowMs: 60_000 })
     if (!rateLimit.allowed) {

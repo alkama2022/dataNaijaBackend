@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { autoBuyUpdateSchema } from '@/lib/validators'
 import { resolveInterval } from '@/lib/auto_buy/frequency'
 import {
@@ -28,19 +28,11 @@ export const GET = withLogging(async function GET(
 ) {
   const { params } = context as { params: { id: string } }
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
-
-    const userId = (payload as { userId: string }).userId
+    const { userId } = auth
 
     // The `userId` filter is what stops a customer reading someone else's
     // rule by guessing an id.
@@ -73,19 +65,11 @@ export const PATCH = withLogging(async function PATCH(
 ) {
   const { params } = context as { params: { id: string } }
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
-
-    const userId = (payload as { userId: string }).userId
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = autoBuyUpdateSchema.safeParse(body)
@@ -277,19 +261,11 @@ export const DELETE = withLogging(async function DELETE(
 ) {
   const { params } = context as { params: { id: string } }
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-
-    let payload
-    try {
-      payload = await verifyToken(authHeader.slice(7))
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
-
-    const userId = (payload as { userId: string }).userId
+    const { userId } = auth
 
     const existing = await prisma.autoBuySchedule.findFirst({
       where: { id: params.id, userId },

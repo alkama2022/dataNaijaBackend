@@ -100,7 +100,8 @@ export async function signInAction(formData: FormData) {
   const token = await signToken({
     userId: user.id,
     phone: user.phone,
-  } as { userId: string; phone: string })
+    tokenVersion: user.tokenVersion,
+  } as { userId: string; phone: string; tokenVersion: number })
   startAdminSession(token)
 
   await writeAuditLog({
@@ -351,7 +352,10 @@ export async function toggleUserSuspension(formData: FormData) {
 
   await prisma.user.update({
     where: { id: userId },
-    data: { isSuspended: !user.isSuspended },
+    data: {
+      isSuspended: !user.isSuspended,
+      ...((!user.isSuspended) ? { tokenVersion: { increment: 1 } } : {}),
+    },
   })
   revalidatePath('/admin/users')
   await writeAuditLog({

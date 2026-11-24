@@ -64,7 +64,8 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     const token = await signToken({
       userId: user.id as string,
       phone: user.phone,
-    } as { userId: string; phone: string })
+      tokenVersion: user.tokenVersion,
+    } as { userId: string; phone: string; tokenVersion: number })
 
     await writeAuditLog({
       actorType: 'customer',

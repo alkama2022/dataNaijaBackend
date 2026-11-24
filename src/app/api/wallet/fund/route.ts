@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyToken } from '@/lib/auth'
+import { authenticateRequest } from '@/lib/auth-middleware'
 import { fundSchema } from '@/lib/validators'
 import { generateReference } from '@/lib/purchases'
 import { createPayment, isGatewayConfigured } from '@/lib/payments'
@@ -23,18 +23,11 @@ import { writeAuditLog } from '@/lib/audit'
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
-    const authHeader = request.headers.get('authorization')
-    if (!authHeader?.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
     }
-    const token = authHeader.slice(7)
-
-    let payload
-    try {
-      payload = await verifyToken(token)
-    } catch {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 })
-    }
+    const { userId } = auth
 
     const body = await request.json()
     const parsed = fundSchema.safeParse(body)
@@ -48,7 +41,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     const { amount, method } = parsed.data
 
     const user = await prisma.user.findUnique({
-      where: { id: (payload as { userId: string }).userId },
+      where: { id: userId },
     })
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
