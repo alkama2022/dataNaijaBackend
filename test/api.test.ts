@@ -102,7 +102,7 @@ describe('Auth API', () => {
 
 describe('Networks API', () => {
   test('GET /api/networks returns active networks', async () => {
-    const response = await networks()
+    const response = await networks(emptyRequest('GET', `${BASE}/api/networks`))
 
     expect(response.status).toBe(200)
     const body = await response.json()

@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * List the current user's notifications.
  * Query params: ?filter=All|Unread
  * Protected route.
  */
-export async function GET(request: NextRequest) {
+export const GET = withLogging(async function GET(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -35,7 +37,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(notifications)
   } catch (error) {
-    console.error('Notifications error:', error)
+    logger.error({ requestId: 'unknown', event: 'notifications.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

@@ -11,6 +11,8 @@ import {
 import { resolveBundleFromCatalogue } from '@/lib/auto_buy/provider'
 import { presentSchedule, presentExecution } from '@/lib/auto_buy/presenter'
 import { DEFAULT_TIMEZONE } from '@/lib/time'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * A single Auto-Buy rule.
@@ -20,10 +22,11 @@ import { DEFAULT_TIMEZONE } from '@/lib/time'
  *          (`status: 'Active'`, which requires fresh consent).
  * DELETE — remove the rule.
  */
-export async function GET(
+export const GET = withLogging(async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context?: unknown
 ) {
+  const { params } = context as { params: { id: string } }
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -59,15 +62,16 @@ export async function GET(
       executions: executions.map(presentExecution),
     })
   } catch (error) {
-    console.error('Auto-Buy detail error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.detail.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})
 
-export async function PATCH(
+export const PATCH = withLogging(async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context?: unknown
 ) {
+  const { params } = context as { params: { id: string } }
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -262,15 +266,16 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, schedule: presentSchedule(updated) })
   } catch (error) {
-    console.error('Auto-Buy update error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.update.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})
 
-export async function DELETE(
+export const DELETE = withLogging(async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context?: unknown
 ) {
+  const { params } = context as { params: { id: string } }
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -298,7 +303,7 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    console.error('Auto-Buy delete error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.delete.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

@@ -17,6 +17,7 @@ import {
   refundHeldOrder,
   OrderError,
 } from '@/lib/admin/orders'
+import { writeAuditLog } from '@/lib/audit'
 
 /**
  * The admin panel's writes.
@@ -65,14 +66,34 @@ export async function signInAction(formData: FormData) {
   // The same message for an unknown number and a wrong password, so the
   // form does not confirm which accounts exist.
   if (!user || !user.isAdmin) {
+    await writeAuditLog({
+      actorType: 'admin',
+      eventType: 'admin.signin.failure',
+      outcome: 'failure',
+      metadata: { reason: 'invalid_credentials' },
+    })
     fail('/admin/signin', 'Invalid credentials')
   }
   if (user.isSuspended) {
+    await writeAuditLog({
+      actorType: 'admin',
+      actorId: user.id,
+      eventType: 'admin.signin.failure',
+      outcome: 'failure',
+      metadata: { reason: 'suspended' },
+    })
     fail('/admin/signin', 'This account is suspended.')
   }
 
   const matches = await bcrypt.compare(password, user.passwordHash)
   if (!matches) {
+    await writeAuditLog({
+      actorType: 'admin',
+      actorId: user.id,
+      eventType: 'admin.signin.failure',
+      outcome: 'failure',
+      metadata: { reason: 'wrong_password' },
+    })
     fail('/admin/signin', 'Invalid credentials')
   }
 
@@ -81,6 +102,14 @@ export async function signInAction(formData: FormData) {
     phone: user.phone,
   } as { userId: string; phone: string })
   startAdminSession(token)
+
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: user.id,
+    eventType: 'admin.signin.success',
+    outcome: 'success',
+  })
+
   redirect(next === '/admin' || next.startsWith('/admin/') ? next : '/admin')
 }
 
@@ -166,6 +195,12 @@ export async function savePlanPrices(formData: FormData) {
   })
   revalidatePath('/admin/prices')
   revalidatePath('/admin/providers')
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.price.change',
+    outcome: 'success',
+    metadata: { priceUpdateCount: priceUpdates.length, costUpdateCount: costUpdates.length },
+  })
   flash('/admin/prices', 'Prices and provider costs saved.')
 }
 
@@ -241,6 +276,12 @@ export async function toggleProviderActive(formData: FormData) {
     data: { isActive: !provider.isActive },
   })
   revalidatePath('/admin/providers')
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.provider.toggle',
+    outcome: 'success',
+    metadata: { providerId, providerName: provider.name, wasActive: provider.isActive, nowActive: !provider.isActive },
+  })
   flash(
     '/admin/providers',
     `${provider.name} switched ${provider.isActive ? 'off' : 'on'}.`
@@ -313,6 +354,13 @@ export async function toggleUserSuspension(formData: FormData) {
     data: { isSuspended: !user.isSuspended },
   })
   revalidatePath('/admin/users')
+  await writeAuditLog({
+    actorType: 'admin',
+    customerId: userId,
+    eventType: user.isSuspended ? 'admin.user.unsuspended' : 'admin.user.suspended',
+    outcome: 'success',
+    metadata: { userId, fullName: user.fullName },
+  })
   flash(
     '/admin/users',
     user.isSuspended

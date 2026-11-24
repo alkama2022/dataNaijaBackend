@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { presentSchedule, presentExecution } from '@/lib/auto_buy/presenter'
+import { logger } from '@/lib/logger'
 
 /**
  * Admin view of a single Auto-Buy rule and its execution history.
@@ -48,7 +49,7 @@ export async function GET(
       executions: executions.map(presentExecution),
     })
   } catch (error) {
-    console.error('Admin auto-buy detail error:', error)
+    logger.error({ requestId: 'unknown', event: 'admin.auto-buy.detail.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
@@ -87,7 +88,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, schedule: presentSchedule(updated) })
   } catch (error) {
-    console.error('Admin auto-buy update error:', error)
+    logger.error({ requestId: 'unknown', event: 'admin.auto-buy.update.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

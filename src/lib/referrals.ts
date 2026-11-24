@@ -5,6 +5,7 @@ import {
   settingNumber,
   type AdminSettings,
 } from '@/lib/admin/settings'
+import { writeAuditLog } from '@/lib/audit'
 
 export interface ReferralCredit {
   /** The referrer that earned the reward, when one was found. */
@@ -124,6 +125,15 @@ export async function creditReferralForPurchase(input: {
   await prisma.user.update({
     where: { id: referrer.id },
     data: { referralBonus: { increment: payout } },
+  })
+
+  await writeAuditLog({
+    actorType: 'system',
+    actorId: referrer.id,
+    customerId: input.buyerId,
+    eventType: 'referral.reward',
+    outcome: 'success',
+    metadata: { referrerId: referrer.id, payout, firstPurchase },
   })
 
   return { referrerId: referrer.id, friendId: input.buyerId, amount: payout, firstPurchase, skipped: false }

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { runDueAutoBuySchedules } from '@/lib/auto_buy/runner'
 import { presentSchedule } from '@/lib/auto_buy/presenter'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Scheduler entry point.
@@ -55,17 +57,17 @@ async function handle(request: NextRequest) {
     const summary = await runDueAutoBuySchedules({ now })
     return NextResponse.json({ success: true, ...summary })
   } catch (error) {
-    console.error('Auto-Buy run error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.run.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
 // Vercel Cron issues GET requests; POST is handy for manual triggers and
 // for the bundled worker.
-export async function GET(request: NextRequest) {
+export const GET = withLogging(async function GET(request: NextRequest) {
   return handle(request)
-}
+})
 
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   return handle(request)
-}
+})

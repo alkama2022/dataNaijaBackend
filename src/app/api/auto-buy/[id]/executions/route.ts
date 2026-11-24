@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
 import { presentExecution } from '@/lib/auto_buy/presenter'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Execution history for a single Auto-Buy rule.
@@ -10,10 +12,11 @@ import { presentExecution } from '@/lib/auto_buy/presenter'
  *
  * Protected route — a customer can only read the history of their own rule.
  */
-export async function GET(
+export const GET = withLogging(async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context?: unknown
 ) {
+  const { params } = context as { params: { id: string } }
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -51,7 +54,7 @@ export async function GET(
 
     return NextResponse.json(executions.map(presentExecution))
   } catch (error) {
-    console.error('Auto-Buy executions error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.executions.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

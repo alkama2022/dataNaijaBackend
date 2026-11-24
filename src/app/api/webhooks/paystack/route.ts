@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { creditWalletAfterSuccessfulPayment, isValidWebhookSignature } from '@/lib/payments'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Paystack webhook: credits the wallet when a charge succeeds.
@@ -9,7 +11,7 @@ import { creditWalletAfterSuccessfulPayment, isValidWebhookSignature } from '@/l
  * itself is idempotent (unique `Transaction.ref`), so a retried or repeated
  * delivery can never double-credit.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   const signature = request.headers.get('x-paystack-signature')
   const timestamp = request.headers.get('x-paystack-request-timestamp')
   const rawBody = await request.text()
@@ -24,6 +26,7 @@ export async function POST(request: NextRequest) {
   })
 
   if (!valid) {
+    logger.error({ requestId: 'unknown', event: 'webhook.paystack.invalid_signature' })
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
@@ -56,4 +59,4 @@ export async function POST(request: NextRequest) {
   }
 
   return NextResponse.json({ status: 'ok' })
-}
+})

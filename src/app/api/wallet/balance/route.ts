@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Return the current user's wallet balance.
  * Protected route.
  */
-export async function GET(request: NextRequest) {
+export const GET = withLogging(async function GET(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -34,7 +36,7 @@ export async function GET(request: NextRequest) {
       balanceHidden: user.balanceHidden,
     })
   } catch (error) {
-    console.error('Wallet balance error:', error)
+    logger.error({ requestId: 'unknown', event: 'wallet.balance.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

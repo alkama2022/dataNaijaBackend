@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { presentSchedule } from '@/lib/auto_buy/presenter'
+import { logger } from '@/lib/logger'
 
 /**
  * Admin view of every Auto-Buy rule.
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(rows)
   } catch (error) {
-    console.error('Admin auto-buy list error:', error)
+    logger.error({ requestId: 'unknown', event: 'admin.auto-buy.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

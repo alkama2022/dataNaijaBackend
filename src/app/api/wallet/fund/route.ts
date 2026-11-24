@@ -5,6 +5,9 @@ import { fundSchema } from '@/lib/validators'
 import { generateReference } from '@/lib/purchases'
 import { createPayment, isGatewayConfigured } from '@/lib/payments'
 import { consume } from '@/lib/rate-limit'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
+import { writeAuditLog } from '@/lib/audit'
 
 /**
  * Fund the wallet.
@@ -18,7 +21,7 @@ import { consume } from '@/lib/rate-limit'
  * When no gateway is configured the route falls back to the local
  * development simulation, so the app can run without external services.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -56,6 +59,16 @@ export async function POST(request: NextRequest) {
       const payment = await createPayment({
         amount,
         email: user.email ?? `${user.phone}@datanaija.local`,
+      })
+
+      await writeAuditLog({
+        actorType: 'customer',
+        actorId: user.id,
+        customerId: user.id,
+        transactionRef: payment.reference,
+        eventType: 'wallet.fund.initiated',
+        outcome: 'success',
+        metadata: { amount, method, gateway: 'paystack' },
       })
 
       return NextResponse.json({
@@ -99,6 +112,16 @@ export async function POST(request: NextRequest) {
       }),
     ])
 
+    await writeAuditLog({
+      actorType: 'customer',
+      actorId: user.id,
+      customerId: user.id,
+      transactionRef: ref,
+      eventType: 'wallet.fund.initiated',
+      outcome: 'success',
+      metadata: { amount, method, gateway: 'dev_simulation' },
+    })
+
     return NextResponse.json({
       success: true,
       transaction: {
@@ -112,7 +135,7 @@ export async function POST(request: NextRequest) {
       newBalance: result[0].balance,
     })
   } catch (error) {
-    console.error('Fund wallet error:', error)
+    logger.error({ requestId: 'unknown', event: 'wallet.fund.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

@@ -11,6 +11,8 @@ import {
 import { resolveBundleFromCatalogue } from '@/lib/auto_buy/provider'
 import { presentSchedule } from '@/lib/auto_buy/presenter'
 import { DEFAULT_TIMEZONE } from '@/lib/time'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Auto-Buy schedules.
@@ -18,7 +20,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/time'
  * GET  — list the signed-in customer's rules.
  * POST — create a rule (explicit consent required).
  */
-export async function GET(request: NextRequest) {
+export const GET = withLogging(async function GET(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -42,12 +44,12 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(schedules.map(presentSchedule))
   } catch (error) {
-    console.error('Auto-Buy list error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})
 
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -166,7 +168,7 @@ export async function POST(request: NextRequest) {
       schedule: presentSchedule(schedule),
     })
   } catch (error) {
-    console.error('Auto-Buy create error:', error)
+    logger.error({ requestId: 'unknown', event: 'auto-buy.create.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

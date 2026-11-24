@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
 import { transactionReportSchema } from '@/lib/validators'
 import { consume } from '@/lib/rate-limit'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Submit a transaction report (support ticket).
@@ -14,7 +16,7 @@ import { consume } from '@/lib/rate-limit'
  * customer's transaction. The report is persisted with a backend-generated
  * id and a `Received` status; support owns the lifecycle afterwards.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -80,7 +82,7 @@ export async function POST(request: NextRequest) {
       },
     })
   } catch (error) {
-    console.error('Transaction report error:', error)
+    logger.error({ requestId: 'unknown', event: 'transaction.report.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

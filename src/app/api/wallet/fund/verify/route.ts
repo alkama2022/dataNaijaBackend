@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
 import { creditWalletAfterSuccessfulPayment, verifyPayment } from '@/lib/payments'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Verify a wallet funding payment and credit the wallet once it succeeded.
@@ -12,7 +14,7 @@ import { creditWalletAfterSuccessfulPayment, verifyPayment } from '@/lib/payment
  * crediting. It is idempotent — the unique constraint on `Transaction.ref`
  * makes a repeated call a no-op.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -65,7 +67,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true, credited: credit.credited, newBalance: credit.balance })
   } catch (error) {
-    console.error('Fund wallet verify error:', error)
+    logger.error({ requestId: 'unknown', event: 'wallet.fund.verify.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

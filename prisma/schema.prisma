@@ -271,3 +271,24 @@ model AutoBuyExecution {
   @@unique([scheduleId, scheduledFor])
   @@index([userId, scheduledFor])
 }
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  eventId        String   @unique @default(uuid())
+  createdAt      DateTime @default(now())
+  actorType      String   // 'customer' | 'admin' | 'system' | 'worker'
+  actorId        String?
+  customerId     String?
+  transactionRef String?
+  eventType      String   // e.g. 'wallet.credit', 'purchase.initiated', 'kyc.verified'
+  previousState  Json?
+  newState       Json?
+  outcome        String   // 'success' | 'failure' | 'skipped'
+  correlationId  String?
+  metadata       Json?
+
+  @@index([customerId])
+  @@index([transactionRef])
+  @@index([eventType])
+  @@index([createdAt])
+}

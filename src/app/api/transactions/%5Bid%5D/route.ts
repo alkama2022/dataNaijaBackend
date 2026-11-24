@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
 
 /**
  * Return a single transaction by ID.
  * Protected route. Only returns transactions belonging to the authenticated user.
  */
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export const GET = withLogging(async function GET(
+  request: NextRequest,
+  context?: unknown
+) {
+  const { params } = context as { params: { id: string } }
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -34,7 +40,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
     return NextResponse.json(transaction)
   } catch (error) {
-    console.error('Transaction detail error:', error)
+    logger.error({ requestId: 'unknown', event: 'transaction.detail.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

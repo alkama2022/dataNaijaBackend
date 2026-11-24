@@ -3,13 +3,16 @@ import { prisma } from '@/lib/prisma'
 import { signupSchema } from '@/lib/validators'
 import { signToken } from '@/lib/auth'
 import { consume } from '@/lib/rate-limit'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
+import { writeAuditLog } from '@/lib/audit'
 import bcrypt from 'bcryptjs'
 
 /**
  * Create a new account.
  * Generates a referral code from the user's name + random suffix.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const body = await request.json()
 
@@ -42,6 +45,12 @@ export async function POST(request: NextRequest) {
       },
     })
     if (existing) {
+      await writeAuditLog({
+        actorType: 'customer',
+        eventType: 'auth.signup.failure',
+        outcome: 'failure',
+        metadata: { reason: 'account_exists' },
+      })
       return NextResponse.json(
         { error: 'Account already exists with this phone or email' },
         { status: 409 }
@@ -74,6 +83,14 @@ export async function POST(request: NextRequest) {
       phone: user.phone,
     } as { userId: string; phone: string })
 
+    await writeAuditLog({
+      actorType: 'customer',
+      actorId: user.id,
+      customerId: user.id,
+      eventType: 'auth.signup.success',
+      outcome: 'success',
+    })
+
     return NextResponse.json({
       token,
       user: {
@@ -87,7 +104,13 @@ export async function POST(request: NextRequest) {
       },
     })
   } catch (error) {
-    console.error('Signup error:', error)
+    logger.error({ requestId: 'unknown', event: 'auth.signup.error', error })
+    await writeAuditLog({
+      actorType: 'customer',
+      eventType: 'auth.signup.failure',
+      outcome: 'failure',
+      metadata: { reason: 'internal_error' },
+    })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

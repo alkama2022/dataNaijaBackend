@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
 import { generateReference } from '@/lib/purchases'
+import { writeAuditLog } from '@/lib/audit'
 
 export const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY ?? ''
 export const PAYSTACK_PUBLIC_KEY = process.env.PAYSTACK_PUBLIC_KEY ?? ''
@@ -151,6 +152,16 @@ export async function creditWalletAfterSuccessfulPayment(input: {
       },
     }),
   ])
+
+  await writeAuditLog({
+    actorType: 'system',
+    actorId: input.userId,
+    customerId: input.userId,
+    transactionRef: input.ref,
+    eventType: 'wallet.credit',
+    outcome: 'success',
+    metadata: { amount: input.amount, title: input.title, subtitle: input.subtitle },
+  })
 
   return { credited: true, alreadyCredited: false, balance: result[0].balance }
 }

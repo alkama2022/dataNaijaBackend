@@ -4,6 +4,9 @@ import { purchaseSchema } from '@/lib/validators'
 import { PurchaseError, purchaseDataBundle } from '@/lib/purchases'
 import { creditReferralForPurchase } from '@/lib/referrals'
 import { consume } from '@/lib/rate-limit'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
+import { writeAuditLog } from '@/lib/audit'
 
 /**
  * Purchase a data bundle.
@@ -15,7 +18,7 @@ import { consume } from '@/lib/rate-limit'
  *  3. the reference is random, so two purchases never collide;
  *  4. an `Idempotency-Key` header makes a retried request free.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const authHeader = request.headers.get('authorization')
     if (!authHeader?.startsWith('Bearer ')) {
@@ -39,8 +42,9 @@ export async function POST(request: NextRequest) {
     }
 
     const { network, type, dataType, phone, planId } = parsed.data
+    const userId = (payload as { userId: string }).userId
 
-    const rateLimit = consume(`purchase:${(payload as { userId: string }).userId}`, { limit: 5, windowMs: 60_000 })
+    const rateLimit = consume(`purchase:${userId}`, { limit: 5, windowMs: 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many purchase attempts. Please try again later.' },
@@ -48,8 +52,17 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    await writeAuditLog({
+      actorType: 'customer',
+      actorId: userId,
+      customerId: userId,
+      eventType: 'purchase.initiated',
+      outcome: 'success',
+      metadata: { network, type, dataType, phone, planId },
+    })
+
     const result = await purchaseDataBundle({
-      userId: (payload as { userId: string }).userId,
+      userId,
       network,
       type,
       dataType,
@@ -58,12 +71,22 @@ export async function POST(request: NextRequest) {
       idempotencyKey: request.headers.get('idempotency-key'),
     })
 
+    await writeAuditLog({
+      actorType: 'customer',
+      actorId: userId,
+      customerId: userId,
+      transactionRef: result.transaction.ref,
+      eventType: 'purchase.success',
+      outcome: 'success',
+      metadata: { network, planId, replayed: result.replayed, newBalance: result.newBalance },
+    })
+
     // A referred customer who just completed a purchase earns their referrer
     // the first-purchase bonus, or the commission on every later purchase.
     // Replayed purchases are skipped: the reward belongs to the first charge.
     if (!result.replayed) {
       await creditReferralForPurchase({
-        buyerId: (payload as { userId: string }).userId,
+        buyerId: userId,
         amount: Math.abs(result.transaction.amount),
         cost: result.cost,
       })
@@ -79,7 +102,13 @@ export async function POST(request: NextRequest) {
     if (error instanceof PurchaseError) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
-    console.error('Purchase error:', error)
+    logger.error({ requestId: 'unknown', event: 'purchase.error', error })
+    await writeAuditLog({
+      actorType: 'customer',
+      eventType: 'purchase.failure',
+      outcome: 'failure',
+      metadata: { reason: 'internal_error' },
+    })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

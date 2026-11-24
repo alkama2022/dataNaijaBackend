@@ -3,6 +3,9 @@ import { prisma } from '@/lib/prisma'
 import { signinSchema } from '@/lib/validators'
 import { signToken } from '@/lib/auth'
 import { consume } from '@/lib/rate-limit'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
+import { writeAuditLog } from '@/lib/audit'
 import bcrypt from 'bcryptjs'
 
 /**
@@ -10,7 +13,7 @@ import bcrypt from 'bcryptjs'
  * On success returns a JWT that Flutter stores in SharedPreferences and sends
  * back as `Authorization: Bearer <token>` on subsequent requests.
  */
-export async function POST(request: NextRequest) {
+export const POST = withLogging(async function POST(request: NextRequest) {
   try {
     const body = await request.json()
 
@@ -36,11 +39,25 @@ export async function POST(request: NextRequest) {
     const user = await prisma.user.findUnique({ where: { phone } })
     if (!user) {
       // Generic message to prevent phone enumeration.
+      await writeAuditLog({
+        actorType: 'customer',
+        eventType: 'auth.signin.failure',
+        outcome: 'failure',
+        metadata: { reason: 'user_not_found' },
+      })
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     const passwordMatches = await bcrypt.compare(password, user.passwordHash)
     if (!passwordMatches) {
+      await writeAuditLog({
+        actorType: 'customer',
+        actorId: user.id,
+        customerId: user.id,
+        eventType: 'auth.signin.failure',
+        outcome: 'failure',
+        metadata: { reason: 'wrong_password' },
+      })
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
@@ -48,6 +65,14 @@ export async function POST(request: NextRequest) {
       userId: user.id as string,
       phone: user.phone,
     } as { userId: string; phone: string })
+
+    await writeAuditLog({
+      actorType: 'customer',
+      actorId: user.id,
+      customerId: user.id,
+      eventType: 'auth.signin.success',
+      outcome: 'success',
+    })
 
     return NextResponse.json({
       token,
@@ -64,7 +89,13 @@ export async function POST(request: NextRequest) {
       },
     })
   } catch (error) {
-    console.error('Signin error:', error)
+    logger.error({ requestId: 'unknown', event: 'auth.signin.error', error })
+    await writeAuditLog({
+      actorType: 'customer',
+      eventType: 'auth.signin.failure',
+      outcome: 'failure',
+      metadata: { reason: 'internal_error' },
+    })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
-}
+})

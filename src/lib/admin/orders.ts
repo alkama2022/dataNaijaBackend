@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { writeAuditLog } from '@/lib/audit'
 
 /**
  * The order operations the admin panel can perform.
@@ -79,6 +80,15 @@ export async function refundHeldOrder(
   if (!refunded) {
     throw new OrderError('This order was already updated. Refresh and try again.')
   }
+
+  await writeAuditLog({
+    actorType: 'admin',
+    transactionRef: transaction.ref,
+    customerId: transaction.userId,
+    eventType: 'admin.order.refund',
+    outcome: 'success',
+    metadata: { amount, transactionId, customer: transaction.user.fullName },
+  })
 
   return { amount, customer: transaction.user.fullName, ref: transaction.ref }
 }
