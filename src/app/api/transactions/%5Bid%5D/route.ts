@@ -4,6 +4,8 @@ import { authenticateRequest } from '@/lib/auth-middleware'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * Return a single transaction by ID.
  * Protected route. Only returns transactions belonging to the authenticated user.

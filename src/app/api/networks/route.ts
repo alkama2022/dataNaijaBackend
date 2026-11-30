@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * List active mobile networks.
  * Flutter displays these as selectable chips on the Buy Data screen.

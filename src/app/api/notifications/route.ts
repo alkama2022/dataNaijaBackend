@@ -4,6 +4,8 @@ import { authenticateRequest } from '@/lib/auth-middleware'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * List the current user's notifications.
  * Query params: ?filter=All|Unread

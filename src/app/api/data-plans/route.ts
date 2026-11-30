@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * List active data plans.
  * Query params: ?network=MTN&type=SME

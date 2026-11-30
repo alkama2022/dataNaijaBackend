@@ -4,6 +4,8 @@ import { authenticateRequest } from '@/lib/auth-middleware'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * Return the current user's wallet balance.
  * Protected route.

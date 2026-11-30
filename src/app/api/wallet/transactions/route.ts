@@ -4,6 +4,8 @@ import { authenticateRequest } from '@/lib/auth-middleware'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * List the current user's transactions.
  * Query params: `?status=All|Successful|Pending|Failed&query=search text&skip=0&take=20`
