@@ -12,6 +12,7 @@
  */
 
 import { prisma } from '@/lib/prisma'
+import { logger } from '@/lib/logger'
 
 export interface BundleLookup {
   network: string
@@ -162,12 +163,227 @@ export async function simulateDelivery(
   return { success: true }
 }
 
-/** The default provider used by the scheduler. */
-export const defaultDataProvider: DataProvider = {
+interface HttpProviderResponse {
+  success?: boolean
+  available?: boolean
+  price?: number
+  planId?: string | null
+  reason?: string | null
+  reference?: string
+  error?: string
+  status?: string
+  data?: HttpProviderResponse
+}
+
+const DATA_PROVIDER_BASE_URL = (process.env.DATA_PROVIDER_BASE_URL ?? '').replace(
+  /\/$/,
+  ''
+)
+const DATA_PROVIDER_API_KEY = process.env.DATA_PROVIDER_API_KEY ?? ''
+const DATA_PROVIDER_TIMEOUT_MS = Number(
+  process.env.DATA_PROVIDER_TIMEOUT_MS ?? '15000'
+)
+
+function providerConfigured(): boolean {
+  if (DATA_PROVIDER_BASE_URL === '' || DATA_PROVIDER_API_KEY === '') return false
+
+  try {
+    const url = new URL(DATA_PROVIDER_BASE_URL)
+    if (process.env.NODE_ENV === 'production' && url.protocol !== 'https:') {
+      return false
+    }
+    return url.protocol === 'https:' || url.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+async function providerRequest(
+  path: string,
+  body: object
+): Promise<{ ok: true; body: HttpProviderResponse } | { ok: false; error: string }> {
+  if (!providerConfigured()) {
+    return {
+      ok: false,
+      error: 'Data provider is not configured.',
+    }
+  }
+
+  const controller = new AbortController()
+  const timeout = setTimeout(
+    () => controller.abort(),
+    Number.isFinite(DATA_PROVIDER_TIMEOUT_MS) && DATA_PROVIDER_TIMEOUT_MS > 0
+      ? DATA_PROVIDER_TIMEOUT_MS
+      : 15000
+  )
+
+  try {
+    const response = await fetch(`${DATA_PROVIDER_BASE_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${DATA_PROVIDER_API_KEY}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    const parsed = (await response.json().catch(() => null)) as
+      | HttpProviderResponse
+      | null
+    const payload = parsed?.data ?? parsed
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: payload?.error ?? payload?.reason ?? 'Data provider request failed.',
+      }
+    }
+    if (!payload) {
+      return { ok: false, error: 'Data provider returned an invalid response.' }
+    }
+    return { ok: true, body: payload }
+  } catch (error) {
+    logger.error({
+      event: 'auto-buy.provider.request_failed',
+      error,
+      errorCode: 'DATA_PROVIDER_REQUEST_FAILED',
+    })
+    return {
+      ok: false,
+      error:
+        error instanceof Error && error.name === 'AbortError'
+          ? 'Data provider request timed out.'
+          : 'Data provider is temporarily unavailable.',
+    }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+/**
+ * Live HTTP adapter for an upstream VTU/aggregator.
+ *
+ * Configure `DATA_PROVIDER_BASE_URL` and `DATA_PROVIDER_API_KEY`. The
+ * adapter POSTs JSON to configurable `/resolve-bundle`, `/purchase`, and
+ * `/verify-delivery` paths and accepts `data` wrappers.
+ *
+ * Production never silently falls back to simulated success. Non-production
+ * test/development runs may use the catalogue and simulated delivery unless
+ * live provider credentials are configured.
+ */
+export async function resolveBundleWithProvider(
+  input: BundleLookup
+): Promise<ResolvedBundle> {
+  const result = await providerRequest(
+    process.env.DATA_PROVIDER_RESOLVE_PATH ?? '/resolve-bundle',
+    input
+  )
+  if (!result.ok) {
+    return {
+      price: 0,
+      available: false,
+      planId: input.planId ?? null,
+      reason: result.error,
+    }
+  }
+
+  if (result.body.success === false) {
+    return {
+      price: 0,
+      available: false,
+      planId: result.body.planId ?? input.planId ?? null,
+      reason: result.body.reason ?? result.body.error ?? 'Bundle resolution failed.',
+    }
+  }
+
+  const price = Number(result.body.price)
+  if (!Number.isFinite(price) || price <= 0) {
+    return {
+      price: 0,
+      available: false,
+      planId: result.body.planId ?? input.planId ?? null,
+      reason: 'Data provider returned an invalid bundle price.',
+    }
+  }
+
+  return {
+    price,
+    available: result.body.available === true,
+    planId: result.body.planId ?? input.planId ?? null,
+    reason: result.body.available === true
+      ? null
+      : result.body.reason ?? 'This bundle is no longer available.',
+  }
+}
+
+export async function purchaseWithProvider(
+  input: ProviderPurchaseInput
+): Promise<ProviderPurchaseResult> {
+  const result = await providerRequest(
+    process.env.DATA_PROVIDER_PURCHASE_PATH ?? '/purchase',
+    input
+  )
+  if (!result.ok) return { success: false, error: result.error }
+
+  let success = result.body.success
+  if (success === undefined && typeof result.body.status === 'string') {
+    const status = result.body.status.toLowerCase()
+    success = status === 'successful' || status === 'success'
+  }
+  return {
+    success: success === true,
+    reference: result.body.reference,
+    error:
+      success === true
+        ? undefined
+        : result.body.error ?? 'Purchase was not accepted.',
+  }
+}
+
+export async function verifyDeliveryWithProvider(
+  input: ProviderDeliveryInput
+): Promise<ProviderDeliveryResult> {
+  const result = await providerRequest(
+    process.env.DATA_PROVIDER_VERIFY_PATH ?? '/verify-delivery',
+    input
+  )
+  if (!result.ok) return { success: false, error: result.error }
+
+  let success = result.body.success
+  if (success === undefined && typeof result.body.status === 'string') {
+    const status = result.body.status.toLowerCase()
+    success =
+      status === 'successful' ||
+      status === 'delivered' ||
+      status === 'success'
+  }
+  return {
+    success: success === true,
+    error:
+      success === true
+        ? undefined
+        : result.body.error ?? 'Delivery was not confirmed.',
+  }
+}
+
+const liveDataProvider: DataProvider = {
+  resolveBundle: resolveBundleWithProvider,
+  purchase: purchaseWithProvider,
+  verifyDelivery: verifyDeliveryWithProvider,
+}
+
+const developmentDataProvider: DataProvider = {
   resolveBundle: resolveBundleFromCatalogue,
   purchase: simulatePurchase,
   verifyDelivery: simulateDelivery,
 }
+
+/** The default provider used by the scheduler. */
+export const defaultDataProvider: DataProvider =
+  process.env.NODE_ENV === 'production'
+    ? liveDataProvider
+    : developmentDataProvider
 
 /**
  * Builds the deterministic transaction reference for a scheduled slot.

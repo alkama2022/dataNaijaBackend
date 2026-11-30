@@ -18,6 +18,7 @@ import {
   OrderError,
 } from '@/lib/admin/orders'
 import { writeAuditLog } from '@/lib/audit'
+import { logger } from '@/lib/logger'
 
 /**
  * The admin panel's writes.
@@ -62,7 +63,17 @@ export async function signInAction(formData: FormData) {
     fail('/admin/signin', 'Invalid credentials')
   }
 
-  const user = await prisma.user.findUnique({ where: { phone } })
+  let user: Awaited<ReturnType<typeof prisma.user.findUnique>>
+  try {
+    user = await prisma.user.findUnique({ where: { phone } })
+  } catch (error) {
+    logger.error({
+      event: 'admin.signin.database_unavailable',
+      error,
+      errorCode: 'DATABASE_UNAVAILABLE',
+    })
+    fail('/admin/signin', 'Sign-in is temporarily unavailable. Please try again.')
+  }
   // The same message for an unknown number and a wrong password, so the
   // form does not confirm which accounts exist.
   if (!user || !user.isAdmin) {
