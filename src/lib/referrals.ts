@@ -59,7 +59,7 @@ export async function creditReferralForPurchase(input: {
 
   const buyer = await prisma.user.findUnique({
     where: { id: input.buyerId },
-    select: { referredBy: true },
+    select: { referredBy: true, fullName: true },
   })
   const referrerCode = buyer?.referredBy
   if (!referrerCode) {

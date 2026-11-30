@@ -13,15 +13,11 @@ import { withLogging } from '@/lib/api-logger'
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   const signature = request.headers.get('x-paystack-signature')
-  const timestamp = request.headers.get('x-paystack-request-timestamp')
   const rawBody = await request.text()
 
   const valid = isValidWebhookSignature({
     secret: process.env.PAYSTACK_SECRET_KEY ?? '',
-    method: 'POST',
-    path: '/api/webhooks/paystack',
     rawBody,
-    timestamp,
     signature,
   })
 

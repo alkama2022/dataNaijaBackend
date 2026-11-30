@@ -37,7 +37,7 @@ export async function createPayment(input: PaymentInit): Promise<PaymentInitResu
   const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/initialize`, {
     method: 'POST',
     headers: {
-      Authorization: `Basic ${Buffer.from(`${secret}:`).toString('base64')}`,
+      Authorization: `Bearer ${secret}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -71,7 +71,7 @@ export async function verifyPayment(reference: string): Promise<VerifiedPayment 
   const secret = process.env.PAYSTACK_SECRET_KEY ?? ''
   const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`, {
     headers: {
-      Authorization: `Basic ${Buffer.from(`${secret}:`).toString('base64')}`,
+      Authorization: `Bearer ${secret}`,
     },
   })
   const body = (await response.json().catch(() => null)) as
@@ -85,26 +85,22 @@ export async function verifyPayment(reference: string): Promise<VerifiedPayment 
 /**
  * Validates a Paystack webhook signature.
  *
- * Paystack sends `x-paystack-signature` as `ch=<base64 hmac-sha256(secret, method + body + timestamp)>`.
+ * Paystack signs the raw request body with HMAC-SHA512 using the secret key
+ * and sends the lowercase hex digest in `x-paystack-signature`.
  */
 export function isValidWebhookSignature(input: {
   secret?: string
-  method?: string
-  path?: string
   rawBody?: string
-  timestamp?: string | null
   signature?: string | null
 }): boolean {
   const secret = input.secret ?? ''
-  const method = input.method ?? 'POST'
-  const path = input.path ?? '/api/webhooks/paystack'
   const rawBody = input.rawBody ?? ''
-  const timestamp = input.timestamp ?? ''
   const signature = input.signature ?? ''
-  if (!secret || !timestamp || !signature) return false
-
-  const payload = `${method}${rawBody}${timestamp}`
-  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64')
+  if (!secret || !signature) return false
+  const expected = crypto
+    .createHmac('sha512', secret)
+    .update(rawBody)
+    .digest('hex')
   return expected === signature
 }
 
