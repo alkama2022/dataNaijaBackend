@@ -132,20 +132,34 @@ src/app/admin/
 The design comes from the mockup in `adminPannel/`; the values were copied
 into `src/app/admin/admin.css`.
 
-**Signing in.** Staff sign in at `/admin/signin` with the account they use
-in the app. Only accounts with `isAdmin` get in, and a suspended admin is
-locked out. The session is the same JWT the mobile app uses, in an
-`httpOnly` cookie.
+**Signing in.** Staff sign in at `/admin/signin` with their admin username and
+password. Only accounts with `isAdmin` get in, and a suspended admin is
+locked out. Customer/mobile-app sign-in remains phone and password. The admin
+session is stored in an `httpOnly` cookie.
 
-**Getting the first admin:**
+**Creating an admin:** Admin usernames are case-insensitive. After configuring
+the database and applying the schema, use the interactive command:
 
-```bash
-# While seeding:
-ADMIN_PHONE=08012345678 ADMIN_PASSWORD=yourpassword npm run db:seed
-
-# Or promote an account that already exists:
-npm run admin:promote -- 08012345678
+```powershell
+npm run db:push
+npm run admin:create
 ```
+
+It prompts for name, phone, username, optional email, and password twice. The
+password is masked while typing and hashed before storage. A valid Nigerian
+phone is required because admins are also user records. To give an existing
+customer account admin access without changing its password:
+
+```powershell
+npm run admin:promote -- 08012345678 your-admin-name
+```
+
+If Prisma reports `P1001`, the database is unreachable. Confirm the Supabase
+project is active and that `DATABASE_URL` is the database URI from the
+dashboard's **Connect** panel. Direct database connections may require IPv6;
+if your network is IPv4-only, use Supabase's **Session pooler** URI. Keep
+terminal commands out of `.env`—that file should contain environment-variable
+assignments only.
 
 **What each tab needs**
 

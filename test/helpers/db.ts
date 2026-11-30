@@ -60,6 +60,7 @@ export async function createUser(
   overrides: Partial<{
     id: string
     phone: string
+    adminUsername: string
     email: string
     fullName: string
     balance: number
@@ -74,6 +75,7 @@ export async function createUser(
     data: {
       id: overrides.id,
       phone: overrides.phone ?? '08012345678',
+      adminUsername: overrides.adminUsername ?? null,
       email: overrides.email ?? null,
       fullName: overrides.fullName ?? 'Test User',
       passwordHash: overrides.passwordHash ?? 'hashed-password',

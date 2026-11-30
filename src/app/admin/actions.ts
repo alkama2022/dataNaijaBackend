@@ -55,17 +55,17 @@ function messageOf(error: unknown): string {
 // ── Session ───────────────────────────────────────────────────────
 
 export async function signInAction(formData: FormData) {
-  const phone = text(formData, 'phone')
+  const adminUsername = text(formData, 'username').toLowerCase()
   const password = String(formData.get('password') ?? '')
   const next = text(formData, 'next') || '/admin'
 
-  if (!/^0[789][01]\d{8}$/.test(phone) || password.length < 6) {
+  if (adminUsername.length < 3 || adminUsername.length > 64 || password.length < 6) {
     fail('/admin/signin', 'Invalid credentials')
   }
 
   let user: Awaited<ReturnType<typeof prisma.user.findUnique>>
   try {
-    user = await prisma.user.findUnique({ where: { phone } })
+    user = await prisma.user.findUnique({ where: { adminUsername } })
   } catch (error) {
     logger.error({
       event: 'admin.signin.database_unavailable',

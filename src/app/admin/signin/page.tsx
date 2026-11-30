@@ -6,8 +6,7 @@ import { signInAction } from '../actions'
 /**
  * The admin sign-in page.
  *
- * Staff sign in with the same account they use in the app, but only
- * accounts flagged as admins get in.
+ * Staff sign in with an admin username and password.
  */
 export default async function AdminSignInPage({
   searchParams,
@@ -48,16 +47,15 @@ export default async function AdminSignInPage({
         <div className="card">
           <form action={signInAction} className="fgrid">
             <div style={{ gridColumn: '1 / -1' }}>
-              <label className="lb" htmlFor="phone">
-                Phone number
+              <label className="lb" htmlFor="username">
+                Username
               </label>
               <input
-                id="phone"
-                name="phone"
+                id="username"
+                name="username"
                 className="f"
-                inputMode="tel"
                 autoComplete="username"
-                placeholder="08012345678"
+                placeholder="your-admin-name"
                 required
               />
             </div>

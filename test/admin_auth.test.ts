@@ -73,6 +73,7 @@ describe('the admin session', () => {
   test('an admin gets in', async () => {
     const admin = await createUser({
       phone: '08033333333',
+      adminUsername: 'test-admin',
       isAdmin: true,
     })
     cookieValue = await signToken({

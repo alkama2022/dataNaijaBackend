@@ -2,7 +2,7 @@
  * Promotes a customer account to an admin so they can sign in to the
  * admin panel.
  *
- *   npm run admin:promote -- 08012345678
+ *   npm run admin:promote -- 08012345678 my-admin-name
  */
 
 import { PrismaClient } from '@prisma/client'
@@ -11,9 +11,10 @@ const prisma = new PrismaClient()
 
 async function main() {
   const phone = process.argv[2]
+  const adminUsername = process.argv[3]?.trim().toLowerCase()
 
-  if (!phone) {
-    console.error('Usage: npm run admin:promote -- <phone number>')
+  if (!phone || !adminUsername || adminUsername.length < 3 || adminUsername.length > 64) {
+    console.error('Usage: npm run admin:promote -- <phone number> <username>')
     process.exit(1)
   }
 
@@ -23,8 +24,11 @@ async function main() {
     process.exit(1)
   }
 
-  await prisma.user.update({ where: { id: user.id }, data: { isAdmin: true } })
-  console.log(`${user.fullName} (${phone}) can now sign in to /admin.`)
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { isAdmin: true, adminUsername },
+  })
+  console.log(`${user.fullName} (${phone}) can now sign in to /admin as ${adminUsername}.`)
 }
 
 main()

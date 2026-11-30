@@ -8,7 +8,8 @@
  *
  *   npm run db:seed
  *
- * Set ADMIN_PHONE and ADMIN_PASSWORD to create the first admin account.
+ * Set ADMIN_PHONE, ADMIN_USERNAME and ADMIN_PASSWORD to create the first
+ * admin account.
  */
 
 import bcrypt from 'bcryptjs'
@@ -170,26 +171,45 @@ async function seedProviders() {
 }
 
 /**
- * Creates the first admin when ADMIN_PHONE and ADMIN_PASSWORD are set.
+ * Creates or updates an admin when the required ADMIN_* variables are set.
  * Without them the seed leaves the admin accounts alone.
  */
 async function seedAdmin() {
   const phone = process.env.ADMIN_PHONE
+  const adminUsername = process.env.ADMIN_USERNAME?.trim().toLowerCase()
   const password = process.env.ADMIN_PASSWORD
-  if (!phone || !password) {
-    console.log('Set ADMIN_PHONE and ADMIN_PASSWORD to create the first admin.')
+  const email = process.env.ADMIN_EMAIL?.trim()
+  if (!phone || !adminUsername || !password) {
+    console.log(
+      'Set ADMIN_PHONE, ADMIN_USERNAME and ADMIN_PASSWORD to create or update an admin.'
+    )
     return
+  }
+  if (!/^0[789][01]\d{8}$/.test(phone)) {
+    throw new Error('ADMIN_PHONE must be a valid Nigerian phone number.')
+  }
+  if (adminUsername.length < 3 || adminUsername.length > 64) {
+    throw new Error('ADMIN_USERNAME must be between 3 and 64 characters.')
+  }
+  if (password.length < 6) {
+    throw new Error('ADMIN_PASSWORD must be at least 6 characters.')
   }
 
   const passwordHash = await bcrypt.hash(password, 10)
   const existing = await prisma.user.findUnique({ where: { phone } })
+  const adminData = {
+    isAdmin: true,
+    adminUsername,
+    passwordHash,
+    ...(email ? { email } : {}),
+  }
 
   if (existing) {
     await prisma.user.update({
       where: { id: existing.id },
-      data: { isAdmin: true, passwordHash },
+      data: adminData,
     })
-    console.log(`Promoted ${phone} to admin.`)
+    console.log(`Updated admin login for ${phone}.`)
     return
   }
 
@@ -198,12 +218,12 @@ async function seedAdmin() {
       phone,
       passwordHash,
       fullName: 'Admin',
-      isAdmin: true,
+      ...adminData,
       balance: 0,
       referralCode: `ADM${Math.floor(1000 + Math.random() * 9000)}`,
     },
   })
-  console.log(`Created admin ${phone}.`)
+  console.log(`Created admin login for ${phone}.`)
 }
 
 async function main() {
