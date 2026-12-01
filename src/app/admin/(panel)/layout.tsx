@@ -46,7 +46,7 @@ export default async function AdminPanelLayout({
   ]
 
   return (
-    <div className="ad">
+    <div className="ad panel-shell">
       <AdminSidebar items={items} adminName={admin.fullName} />
       <main className="main">{children}</main>
     </div>

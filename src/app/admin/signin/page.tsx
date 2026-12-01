@@ -20,7 +20,7 @@ export default async function AdminSignInPage({
 
   return (
     <div
-      className="ad"
+      className="ad auth-shell"
       style={{ minHeight: '100vh', alignItems: 'center', justifyContent: 'center' }}
     >
       <main className="main" style={{ maxWidth: 420, width: '100%' }}>
