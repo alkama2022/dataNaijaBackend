@@ -118,8 +118,9 @@ export default async function AdminPricesPage({
 
       <p className="mut" style={{ marginTop: 12 }}>
         Margins use the cheapest configured eligible provider, but current
-        purchases are not connected to provider routing. Historical provider
-        costs are not versioned, so profit figures are estimates.
+        purchases are delivered by the configured supplier adapter.
+        Historical provider costs are not versioned, so profit figures are
+        estimates.
       </p>
     </>
   )

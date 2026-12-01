@@ -80,9 +80,10 @@ export default async function AdminProvidersPage({
       />
       <Flash message={searchParams.msg} error={searchParams.error} />
       <Note>
-        This page stores provider routing preferences and balance estimates.
-        Purchases are not yet connected to provider routing, and no live provider
-        health checks are configured.
+        Live data delivery uses the configured DATA_PROVIDER adapter. This page
+        ranks registered provider costs and recorded reliability; it does not
+        select among multiple supplier credentials. No live health checks are
+        configured.
       </Note>
 
       <div className="two">
@@ -190,9 +191,8 @@ export default async function AdminProvidersPage({
           ) : null}
 
           <p className="mut" style={{ marginTop: 10 }}>
-            This ranking is a preview only until the purchase flow is
-            connected. The current purchase API does not route orders through
-            these providers.
+            This ranking is a cost and reliability preview. Standard purchases
+            are delivered by the configured DATA_PROVIDER adapter.
           </p>
         </div>
 

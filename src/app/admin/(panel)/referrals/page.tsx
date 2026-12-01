@@ -49,9 +49,9 @@ export default async function AdminReferralsPage({
       <Flash message={searchParams.msg} error={searchParams.error} />
 
       <Note>
-        Referral history and balances are read from saved records. The reward
-        settings below are configuration only and are not yet applied by the
-        customer purchase flow.
+        Referral rewards are credited after a purchase is delivered. The
+        settings below control first-purchase bonuses, later commissions, and
+        the monthly cap.
       </Note>
 
       <div className="two">
@@ -187,7 +187,7 @@ export default async function AdminReferralsPage({
 
         <div className="card">
           <h2 style={{ fontSize: 17, fontWeight: 800 }}>
-            Configured example (not applied)
+            Configured example
           </h2>
           <p className="mut" style={{ marginTop: 2 }}>
             {example
