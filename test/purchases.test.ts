@@ -12,7 +12,9 @@ import {
   purchaseDataBundle,
   resolveBundle,
 } from '@/lib/purchases'
+import type { DataProvider } from '@/lib/auto_buy/provider'
 import { POST as purchase } from '@/app/api/purchase/route'
+import { POST as reconcilePurchase } from '@/app/api/purchase/reconcile/route'
 import { authHeader, jsonRequest } from './helpers/request'
 import { createUser, freshDatabase } from './helpers/db'
 
@@ -234,6 +236,129 @@ describe('the reference never collides', () => {
 })
 
 describe('a repeated request is not charged twice', () => {
+  test('the customer can reconcile an order by its transaction reference', async () => {
+    const user = await createUser({ balance: 4700, kycVerified: true })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const transaction = await prisma.transaction.create({
+      data: {
+        userId: user.id,
+        title: 'Data Purchase',
+        subtitle: 'MTN 1GB - 30 Days',
+        amount: -300,
+        status: 'Pending',
+        phone: user.phone,
+        ref: 'DN-PENDING-RECONCILE',
+        typeKey: 'd',
+        planId: plan!.id,
+      },
+    })
+
+    const response = await reconcilePurchase(
+      jsonRequest(
+        'POST',
+        `${BASE}/api/purchase/reconcile`,
+        { reference: transaction.ref },
+        await authHeader(user.id)
+      )
+    )
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).transaction.status).toBe('Successful')
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
+    expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
+  })
+
+  test('an ambiguous delivery keeps funds reserved and same-key retry settles once', async () => {
+    const user = await createUser({ balance: 5000, kycVerified: true })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const ambiguousProvider: DataProvider = {
+      resolveBundle: async () => ({
+        price: 300,
+        available: true,
+        planId: plan!.id,
+        reason: null,
+      }),
+      purchase: async () => ({ success: false }),
+      verifyDelivery: async () => ({ success: false }),
+    }
+
+    const pending = await purchaseDataBundle({
+      userId: user.id,
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      planId: plan!.id,
+      phone: '08012345678',
+      idempotencyKey: 'ambiguous-order',
+      provider: ambiguousProvider,
+    })
+    expect(pending.pending).toBe(true)
+    expect(pending.transaction.status).toBe('Pending')
+    expect(pending.newBalance).toBe(4700)
+
+    const confirmedProvider: DataProvider = {
+      resolveBundle: async () => ({
+        price: 300,
+        available: true,
+        planId: plan!.id,
+        reason: null,
+      }),
+      purchase: async (input) => ({ success: true, reference: `provider-${input.clientRef}` }),
+      verifyDelivery: async () => ({ success: true }),
+    }
+    const settled = await purchaseDataBundle({
+      userId: user.id,
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      planId: plan!.id,
+      phone: '08012345678',
+      idempotencyKey: 'ambiguous-order',
+      provider: confirmedProvider,
+    })
+
+    expect(settled.pending).toBe(false)
+    expect(settled.completedNow).toBe(true)
+    expect(settled.transaction.status).toBe('Successful')
+    expect(settled.newBalance).toBe(4700)
+    expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
+  })
+
+  test('provider price mismatch is rejected before reserving funds', async () => {
+    const user = await createUser({ balance: 5000, kycVerified: true })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const provider: DataProvider = {
+      resolveBundle: async () => ({
+        price: 301,
+        available: true,
+        planId: plan!.id,
+        reason: null,
+      }),
+      purchase: async () => ({ success: true }),
+    }
+
+    await expect(
+      purchaseDataBundle({
+        userId: user.id,
+        network: 'MTN',
+        type: '1GB - 30 Days',
+        dataType: 'SME',
+        planId: plan!.id,
+        phone: '08012345678',
+        provider,
+      })
+    ).rejects.toMatchObject({ reason: 'price-changed', status: 409 })
+
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(5000)
+    expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(0)
+  })
+
   test('the same idempotency key returns the first purchase', async () => {
     const user = await createUser({ balance: 5000 })
 

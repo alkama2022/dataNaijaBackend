@@ -1,24 +1,13 @@
 import { randomBytes } from 'crypto'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { selectProviderForPlan } from '@/lib/provider-routing'
-
-/**
- * Buying a data bundle.
- *
- * The rules that keep the money safe live here, away from the HTTP layer,
- * so they can be read and tested on their own:
- *
- *  1. **The price comes from the catalogue.** What the client sends is
- *     never trusted — the bundle is looked up and the catalogue price is
- *     what the customer is charged.
- *  2. **The debit is conditional.** `updateMany` with `balance: { gte }`
- *     means the wallet can never go negative, even when two purchases
- *     arrive at the same time.
- *  3. **The reference is random.** A clock based reference collides when
- *     two purchases land in the same millisecond.
- *  4. **A repeated request is not charged twice.** The client can send an
- *     `Idempotency-Key`; the same key always returns the first result.
- */
+import {
+  defaultDataProvider,
+  isDataProviderConfigured,
+  type DataProvider,
+  type ProviderPurchaseInput,
+} from '@/lib/auto_buy/provider'
 
 /** The reason a purchase could not be completed. */
 export type PurchaseFailure =
@@ -26,6 +15,11 @@ export type PurchaseFailure =
   | 'kyc-unverified'
   | 'bundle-unavailable'
   | 'insufficient-funds'
+  | 'provider-unavailable'
+  | 'price-changed'
+  | 'invalid-idempotency-key'
+  | 'purchase-failed'
+  | 'order-not-found'
 
 /** A purchase that did not happen, with the reason why. */
 export class PurchaseError extends Error {
@@ -51,11 +45,10 @@ export interface PurchaseInput {
   planId?: string | null
   /** The recipient number. */
   phone: string
-  /**
-   * A key that identifies this purchase attempt. Sending the same key
-   * again returns the first result instead of charging again.
-   */
+  /** The request idempotency key. */
   idempotencyKey?: string | null
+  /** Injectable provider seam for focused tests. */
+  provider?: DataProvider
 }
 
 export interface PurchaseTransaction {
@@ -70,13 +63,15 @@ export interface PurchaseTransaction {
 
 export interface PurchaseResult {
   transaction: PurchaseTransaction
-  /** The wallet balance after the purchase. */
+  /** The wallet balance after the purchase or reservation. */
   newBalance: number
-  /** True when this was a repeat of a purchase that already happened. */
   replayed: boolean
-  /** The provider the order was routed to, when one was available. */
+  /** True when a previously pending transaction became successful now. */
+  completedNow: boolean
+  /** True while delivery is unconfirmed; the debit remains reserved. */
+  pending: boolean
   providerId: string | null
-  /** The routed provider cost, in Naira. Profit = sale price - cost. */
+  /** The routed provider cost, in Naira. */
   cost: number | null
 }
 
@@ -117,7 +112,15 @@ export async function resolveBundle(input: {
       where: { id: input.planId },
       include: { network: true },
     })
-    if (!plan || !plan.isActive) return null
+    if (
+      !plan ||
+      !plan.isActive ||
+      plan.network.name.toLowerCase() !== input.network.trim().toLowerCase() ||
+      (input.dataType &&
+        plan.type.toLowerCase() !== input.dataType.trim().toLowerCase())
+    ) {
+      return null
+    }
     return plan
   }
 
@@ -129,13 +132,9 @@ export async function resolveBundle(input: {
   const wanted = input.type.trim().toLowerCase()
   const family = input.dataType?.trim().toLowerCase()
 
-  // The plan id is the exact identity of a bundle.
   const byId = plans.find((plan) => plan.id.toLowerCase() === wanted)
   if (byId) return byId
 
-  // With the data family, the bundle is identified exactly. The lookup
-  // stops here: a family that does not match is a bundle that is not
-  // available, never a different family with the same size.
   if (family) {
     const byFamily = plans.filter(
       (plan) =>
@@ -146,22 +145,18 @@ export async function resolveBundle(input: {
     return byFamily.length === 1 ? byFamily[0] : null
   }
 
-  // "SME 1GB - 30 Days" — the data type, the size and the duration.
   const byFullLabel = plans.filter(
     (plan) => `${plan.type} ${plan.gb} - ${plan.days}`.toLowerCase() === wanted
   )
   if (byFullLabel.length === 1) return byFullLabel[0]
   if (byFullLabel.length > 1) return null
 
-  // "1GB - 30 Days" — the size and the duration.
   const bySizeAndDuration = plans.filter(
     (plan) => `${plan.gb} - ${plan.days}`.toLowerCase() === wanted
   )
   if (bySizeAndDuration.length === 1) return bySizeAndDuration[0]
   if (bySizeAndDuration.length > 1) return null
 
-  // "1GB" — only when it is unambiguous. Two data types sell a 1GB
-  // bundle, so this must not pick one of them.
   const bySize = plans.filter((plan) => plan.gb.toLowerCase() === wanted)
   if (bySize.length === 1) return bySize[0]
 
@@ -172,7 +167,14 @@ export async function resolveBundle(input: {
 function scopedKey(userId: string, key?: string | null): string | null {
   const trimmed = key?.trim()
   if (!trimmed) return null
-  return `${userId}:${trimmed.slice(0, 120)}`
+  if (trimmed.length > 120) {
+    throw new PurchaseError(
+      'invalid-idempotency-key',
+      'Idempotency key must be 120 characters or fewer.',
+      400
+    )
+  }
+  return `${userId}:${trimmed}`
 }
 
 /** Shapes a transaction for the API. */
@@ -196,34 +198,193 @@ function present(transaction: {
   }
 }
 
+function providerInput(
+  plan: NonNullable<Awaited<ReturnType<typeof resolveBundle>>>,
+  phone: string,
+  amount: number,
+  clientRef: string
+): ProviderPurchaseInput {
+  return {
+    network: plan.network.name,
+    planType: plan.type,
+    planGb: plan.gb,
+    planDays: plan.days,
+    planId: plan.id,
+    phone,
+    amount,
+    clientRef,
+  }
+}
+
+async function balanceFor(userId: string): Promise<number> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { balance: true },
+  })
+  return user?.balance ?? 0
+}
+
+type ExistingPurchase = Prisma.TransactionGetPayload<{
+  include: { plan: { include: { network: true } } }
+}>
+
+async function processExistingPurchase(
+  transaction: ExistingPurchase,
+  input: PurchaseInput,
+  provider: DataProvider
+): Promise<PurchaseResult> {
+  const balance = await balanceFor(input.userId)
+  if (transaction.status === 'Successful') {
+    return {
+      transaction: present(transaction),
+      newBalance: balance,
+      replayed: true,
+      completedNow: false,
+      pending: false,
+      providerId: transaction.providerId,
+      cost: transaction.providerCost,
+    }
+  }
+  if (transaction.status === 'Failed') {
+    throw new PurchaseError(
+      'purchase-failed',
+      'This order was closed. Use a new idempotency key for another purchase.',
+      409
+    )
+  }
+  if (transaction.status !== 'Pending' || !transaction.planId || !transaction.plan) {
+    return {
+      transaction: present(transaction),
+      newBalance: balance,
+      replayed: true,
+      completedNow: false,
+      pending: true,
+      providerId: transaction.providerId,
+      cost: transaction.providerCost,
+    }
+  }
+  if (
+    provider === defaultDataProvider &&
+    process.env.NODE_ENV === 'production' &&
+    !isDataProviderConfigured()
+  ) {
+    throw new PurchaseError(
+      'provider-unavailable',
+      'Data delivery is temporarily unavailable. Your funds remain reserved.',
+      503
+    )
+  }
+
+  return await attemptDelivery({
+    transaction,
+    plan: transaction.plan as NonNullable<Awaited<ReturnType<typeof resolveBundle>>>,
+    provider,
+    replayed: true,
+  })
+}
+
+async function attemptDelivery(input: {
+  transaction: ExistingPurchase
+  plan: NonNullable<Awaited<ReturnType<typeof resolveBundle>>>
+  provider: DataProvider
+  replayed: boolean
+}): Promise<PurchaseResult> {
+  const transaction = input.transaction
+  let providerReference = transaction.providerReference
+  let confirmed = false
+
+  if (providerReference && input.provider.verifyDelivery) {
+    const verification = await input.provider.verifyDelivery({
+      clientRef: transaction.ref,
+      providerReference,
+      phone: transaction.phone,
+    })
+    confirmed = verification.success
+  }
+
+  if (!confirmed) {
+    const purchase = await input.provider.purchase(
+      providerInput(
+        input.plan,
+        transaction.phone,
+        Math.abs(transaction.amount),
+        transaction.ref
+      )
+    )
+    if (purchase.reference && purchase.reference !== providerReference) {
+      providerReference = purchase.reference
+      await prisma.transaction.updateMany({
+        where: { id: transaction.id, status: 'Pending' },
+        data: { providerReference },
+      })
+    }
+    confirmed = purchase.success
+
+    if (confirmed && input.provider.verifyDelivery) {
+      const verification = await input.provider.verifyDelivery({
+        clientRef: transaction.ref,
+        providerReference,
+        phone: transaction.phone,
+      })
+      confirmed = verification.success
+    }
+  }
+
+  if (!confirmed) {
+    const current = await prisma.transaction.findUnique({
+      where: { id: transaction.id },
+    })
+    if (!current) throw new Error('Pending purchase transaction disappeared.')
+    return {
+      transaction: present(current),
+      newBalance: await balanceFor(transaction.userId),
+      replayed: input.replayed,
+      completedNow: false,
+      pending: current.status === 'Pending',
+      providerId: current.providerId,
+      cost: current.providerCost,
+    }
+  }
+
+  const settled = await prisma.transaction.updateMany({
+    where: { id: transaction.id, status: 'Pending' },
+    data: { status: 'Successful', providerReference },
+  })
+  const current = await prisma.transaction.findUnique({
+    where: { id: transaction.id },
+  })
+  if (!current) throw new Error('Purchase transaction disappeared during settlement.')
+  if (current.status !== 'Successful') {
+    throw new Error('Provider confirmed delivery after the order was closed.')
+  }
+  return {
+    transaction: present(current),
+    newBalance: await balanceFor(transaction.userId),
+    replayed: input.replayed,
+    completedNow: settled.count === 1,
+    pending: false,
+    providerId: current.providerId,
+    cost: current.providerCost,
+  }
+}
+
 /**
- * Buys a data bundle.
- *
- * Throws a [PurchaseError] when the purchase cannot be completed.
+ * Buys a data bundle. Funds are reserved before provider delivery and remain
+ * reserved while the provider outcome is ambiguous.
  */
 export async function purchaseDataBundle(
   input: PurchaseInput
 ): Promise<PurchaseResult> {
   const key = scopedKey(input.userId, input.idempotencyKey)
+  const provider = input.provider ?? defaultDataProvider
 
-  // A repeated request returns the first result instead of charging again.
   if (key) {
     const existing = await prisma.transaction.findUnique({
       where: { idempotencyKey: key },
+      include: { plan: { include: { network: true } } },
     })
     if (existing) {
-      const user = await prisma.user.findUnique({
-        where: { id: input.userId },
-      })
-      return {
-        transaction: present(existing),
-        newBalance: user?.balance ?? 0,
-        replayed: true,
-        // The reward is only credited for a first charge; the replayed result
-        // carries no routing decision of its own.
-        providerId: null,
-        cost: null,
-      }
+      return await processExistingPurchase(existing, input, provider)
     }
   }
 
@@ -241,29 +402,52 @@ export async function purchaseDataBundle(
     dataType: input.dataType,
     planId: input.planId,
   })
-  if (!plan) {
+  if (!plan || plan.price <= 0) {
+    throw new PurchaseError('bundle-unavailable', 'This bundle is not available.', 400)
+  }
+
+  if (
+    provider === defaultDataProvider &&
+    process.env.NODE_ENV === 'production' &&
+    !isDataProviderConfigured()
+  ) {
     throw new PurchaseError(
-      'bundle-unavailable',
-      'This bundle is not available.',
-      400
+      'provider-unavailable',
+      'Data delivery is temporarily unavailable.',
+      503
     )
   }
 
-  const price = plan.price
+  const bundle = await provider.resolveBundle({
+    network: plan.network.name,
+    planType: plan.type,
+    planGb: plan.gb,
+    planDays: plan.days,
+    planId: plan.id,
+  })
+  if (!bundle.available || bundle.planId !== plan.id) {
+    throw new PurchaseError(
+      'provider-unavailable',
+      bundle.reason ?? 'Data delivery is temporarily unavailable.',
+      503
+    )
+  }
+  if (bundle.price !== plan.price) {
+    throw new PurchaseError(
+      'price-changed',
+      'The bundle price has changed. Refresh the catalogue and try again.',
+      409
+    )
+  }
+
+  const routing = await selectProviderForPlan({ planId: plan.id, sellPrice: plan.price })
   const ref = generateReference()
 
-  // Route the order to the provider the routing rules pick. The customer is
-  // still charged the catalogue price; the routed cost is the profit baseline
-  // the referral commission is measured against.
-  const routing = await selectProviderForPlan({ planId: plan.id, sellPrice: plan.price })
-
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      // The debit is conditional, so two purchases that arrive at the same
-      // time can never take the wallet below zero.
+    const reserved = await prisma.$transaction(async (tx) => {
       const deducted = await tx.user.updateMany({
-        where: { id: input.userId, balance: { gte: price } },
-        data: { balance: { decrement: price } },
+        where: { id: input.userId, balance: { gte: plan.price } },
+        data: { balance: { decrement: plan.price } },
       })
       if (deducted.count === 0) {
         throw new PurchaseError(
@@ -278,49 +462,70 @@ export async function purchaseDataBundle(
           userId: input.userId,
           title: 'Data Purchase',
           subtitle: `${plan.network.name} ${plan.gb} - ${plan.days}`,
-          amount: -price,
-          status: 'Successful',
+          amount: -plan.price,
+          status: 'Pending',
           phone: input.phone,
           ref,
           typeKey: 'd',
           date: new Date(),
           idempotencyKey: key,
           providerId: routing.providerId,
+          providerCost: routing.cost,
           planId: plan.id,
         },
+        include: { plan: { include: { network: true } } },
       })
-
-      const updated = await tx.user.findUnique({ where: { id: input.userId } })
+      const updated = await tx.user.findUnique({
+        where: { id: input.userId },
+        select: { balance: true },
+      })
       return { transaction, newBalance: updated?.balance ?? 0 }
     })
 
-    return {
-      transaction: present(result.transaction),
-      newBalance: result.newBalance,
+    const result = await attemptDelivery({
+      transaction: reserved.transaction,
+      plan,
+      provider,
       replayed: false,
-      providerId: routing.providerId,
-      cost: routing.cost,
-    }
+    })
+    return result
   } catch (error) {
-    // A parallel request with the same key already did the work, and the
-    // transaction was rolled back, so nothing was charged twice.
     if (isUniqueViolation(error) && key) {
       const existing = await prisma.transaction.findUnique({
         where: { idempotencyKey: key },
+        include: { plan: { include: { network: true } } },
       })
       if (existing) {
-        const updated = await prisma.user.findUnique({
-          where: { id: input.userId },
-        })
-        return {
-          transaction: present(existing),
-          newBalance: updated?.balance ?? 0,
-          replayed: true,
-          providerId: routing.providerId,
-          cost: routing.cost,
-        }
+        return await processExistingPurchase(existing, input, provider)
       }
     }
+
     throw error
   }
+}
+
+/** Rechecks a customer's pending data order by its returned transaction ref. */
+export async function reconcilePendingPurchase(
+  userId: string,
+  reference: string,
+  provider: DataProvider = defaultDataProvider
+): Promise<PurchaseResult> {
+  const transaction = await prisma.transaction.findUnique({
+    where: { ref: reference },
+    include: { plan: { include: { network: true } } },
+  })
+  if (!transaction || transaction.userId !== userId || transaction.typeKey !== 'd') {
+    throw new PurchaseError('order-not-found', 'Pending order not found.', 404)
+  }
+  return await processExistingPurchase(
+    transaction,
+    {
+      userId,
+      network: transaction.plan?.network.name ?? '',
+      type: '',
+      phone: transaction.phone,
+      provider,
+    },
+    provider
+  )
 }

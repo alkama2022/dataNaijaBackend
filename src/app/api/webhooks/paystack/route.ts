@@ -7,9 +7,8 @@ import { withLogging } from '@/lib/api-logger'
 /**
  * Paystack webhook: credits the wallet when a charge succeeds.
  *
- * The signature is verified before anything is credited, and the credit
- * itself is idempotent (unique `Transaction.ref`), so a retried or repeated
- * delivery can never double-credit.
+ * The signature and persisted funding intent are checked before anything is
+ * credited, so a replay cannot credit a different user or amount.
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   const signature = request.headers.get('x-paystack-signature')
@@ -28,7 +27,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
   let event: {
     event?: string
-    data?: { reference?: string; amount?: number };
+    data?: { reference?: string; amount?: number; currency?: string }
   }
   try {
     event = JSON.parse(rawBody)
@@ -36,22 +35,43 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
   }
 
-  if (event?.event === 'charge.successful') {
+  if (event?.event === 'charge.success') {
     const ref = event.data?.reference
-    const amount = event.data?.amount ? Math.floor(event.data.amount / 100) : 0
-    if (ref && amount > 0) {
-      const funding = await prisma.transaction.findUnique({ where: { ref } })
-      if (funding && funding.typeKey === 'w') {
-        const credit = await creditWalletAfterSuccessfulPayment({
-          userId: funding.userId,
-          amount,
-          ref,
-          title: funding.title,
-          subtitle: funding.subtitle,
-        })
-        return NextResponse.json({ status: 'ok', credited: credit.credited })
-      }
+    const amountKobo = event.data?.amount
+    const currency = event.data?.currency
+    if (
+      !ref ||
+      !Number.isSafeInteger(amountKobo) ||
+      typeof currency !== 'string'
+    ) {
+      return NextResponse.json({ error: 'Invalid payment event' }, { status: 400 })
     }
+
+    const intent = await prisma.walletPayment.findUnique({ where: { reference: ref } })
+    if (!intent) {
+      logger.warn({ requestId: 'unknown', event: 'webhook.paystack.intent_not_found', ref })
+      return NextResponse.json({ status: 'ignored' })
+    }
+    if (intent.amount * 100 !== amountKobo || intent.currency !== currency) {
+      logger.error({
+        requestId: 'unknown',
+        event: 'webhook.paystack.intent_mismatch',
+        ref,
+        expectedAmount: intent.amount,
+        expectedCurrency: intent.currency,
+      })
+      return NextResponse.json({ status: 'ignored' })
+    }
+
+    const credit = await creditWalletAfterSuccessfulPayment({
+      userId: intent.userId,
+      amountKobo,
+      currency,
+      ref,
+      title: 'Wallet Funding',
+      subtitle: 'Card Payment',
+    })
+    return NextResponse.json({ status: 'ok', credited: credit.credited })
   }
 
   return NextResponse.json({ status: 'ok' })

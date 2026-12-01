@@ -18,8 +18,8 @@ import { writeAuditLog } from '@/lib/audit'
  * the customer pays through. The wallet is credited later, after the gateway
  * confirms — through `/api/wallet/fund/verify` or the Paystack webhook.
  *
- * When no gateway is configured the route falls back to the local
- * development simulation, so the app can run without external services.
+ * The local simulation is disabled in production, where an unavailable
+ * payment gateway must never produce a wallet credit.
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
@@ -47,12 +47,41 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    // Live gateway mode: create the hosted payment. No credit happens here.
+    const rateLimit = await consume(`fund:${user.id}`, { limit: 3, windowMs: 60 * 60_000 })
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many funding attempts. Please try again later.' },
+        { status: 429, headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) } }
+      )
+    }
+
+    // Live gateway mode: persist the user-bound intent before initializing
+    // Paystack so even an early webhook has an expected owner and amount.
     if (isGatewayConfigured()) {
-      const payment = await createPayment({
-        amount,
-        email: user.email ?? `${user.phone}@datanaija.local`,
+      const ref = generateReference()
+      const intent = await prisma.walletPayment.create({
+        data: {
+          reference: ref,
+          userId: user.id,
+          amount,
+          currency: 'NGN',
+          status: 'Pending',
+        },
       })
+      let payment: Awaited<ReturnType<typeof createPayment>>
+      try {
+        payment = await createPayment({
+          amount,
+          email: user.email ?? `${user.phone}@datanaija.local`,
+          reference: ref,
+        })
+      } catch (error) {
+        await prisma.walletPayment.update({
+          where: { id: intent.id },
+          data: { status: 'Failed' },
+        })
+        throw error
+      }
 
       await writeAuditLog({
         actorType: 'customer',
@@ -73,16 +102,15 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       })
     }
 
-    // Development fallback: simulated instant credit.
-    const ref = generateReference()
-
-    const rateLimit = consume(`fund:${user.id}`, { limit: 3, windowMs: 60 * 60_000 })
-    if (!rateLimit.allowed) {
+    if (process.env.NODE_ENV === 'production') {
       return NextResponse.json(
-        { error: 'Too many funding attempts. Please try again later.' },
-        { status: 429, headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) } }
+        { error: 'Wallet funding is temporarily unavailable.' },
+        { status: 503 }
       )
     }
+
+    // Development fallback: simulated instant credit.
+    const ref = generateReference()
 
     // Credit balance and create transaction atomically
     const result = await prisma.$transaction([

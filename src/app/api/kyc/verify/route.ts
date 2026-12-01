@@ -36,7 +36,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     const { type, id } = parsed.data
 
-    const rateLimit = consume(`kyc:${userId}`, { limit: 3, windowMs: 60 * 60_000 })
+    const rateLimit = await consume(`kyc:${userId}`, { limit: 3, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many verification attempts. Please try again later.' },

@@ -400,6 +400,7 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
           date: now,
           autoBuyScheduleId: schedule.id,
           providerId: routing.providerId,
+          providerCost: routing.cost,
           planId: schedule.planId,
         },
       })
@@ -431,6 +432,17 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
     if (isUniqueViolation(error)) {
       // The reference already exists: this slot was charged before.
       // Record it as done instead of charging again.
+      const previous = await prisma.transaction.findUnique({
+        where: { ref: clientRef },
+      })
+      if (previous?.status === 'Successful') {
+        await creditReferralForPurchase({
+          buyerId: schedule.userId,
+          transactionRef: previous.ref,
+          amount: Math.abs(previous.amount),
+          cost: previous.providerCost,
+        })
+      }
       await prisma.autoBuyExecution.update({
         where: { id: execution.id },
         data: { status: 'Successful', amount: price, ref: clientRef, error: null },
@@ -456,6 +468,7 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
   // Replayed slots never reach this point, so the reward belongs to the first charge.
   await creditReferralForPurchase({
     buyerId: schedule.userId,
+    transactionRef: clientRef,
     amount: price,
     cost: routing.cost,
   })

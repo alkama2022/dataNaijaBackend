@@ -30,7 +30,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
       request.headers.get('x-real-ip') ??
       'unknown'
-    const rateLimit = consume(`signup:${signupIp}`, { limit: 5, windowMs: 60 * 60_000 })
+    const rateLimit = await consume(`signup:${signupIp}`, { limit: 5, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many sign-up attempts. Please try again later.' },

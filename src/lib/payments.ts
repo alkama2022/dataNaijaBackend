@@ -1,23 +1,21 @@
 import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
-import { generateReference } from '@/lib/purchases'
 import { writeAuditLog } from '@/lib/audit'
 
-export const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY ?? ''
-export const PAYSTACK_PUBLIC_KEY = process.env.PAYSTACK_PUBLIC_KEY ?? ''
 export const PAYSTACK_CALLBACK_URL = process.env.PAYSTACK_CALLBACK_URL ?? ''
 
 const PAYSTACK_BASE_URL = 'https://api.paystack.co'
 
 /** True when a live payment gateway is configured for wallet funding. */
 export function isGatewayConfigured(): boolean {
-  return process.env.PAYSTACK_SECRET_KEY !== undefined && process.env.PAYSTACK_SECRET_KEY !== ''
+  return Boolean(process.env.PAYSTACK_SECRET_KEY?.trim())
 }
 
 export interface PaymentInit {
   /** Amount in Naira. */
   amount: number
   email: string
+  reference: string
 }
 
 export interface PaymentInitResult {
@@ -43,7 +41,7 @@ export async function createPayment(input: PaymentInit): Promise<PaymentInitResu
     body: JSON.stringify({
       amount: Math.round(input.amount * 100), // kobo
       currency: 'NGN',
-      reference: generateReference(),
+      reference: input.reference,
       callback_url: PAYSTACK_CALLBACK_URL,
       email: input.email,
     }),
@@ -53,17 +51,19 @@ export async function createPayment(input: PaymentInit): Promise<PaymentInitResu
     | { data?: { reference?: string; authorization_url?: string }; message?: string }
     | null
   const data = body?.data
-  if (!response.ok || !data?.authorization_url) {
+  if (!response.ok || !data?.authorization_url || data.reference !== input.reference) {
     throw new Error(body?.message ?? 'Payment gateway request failed')
   }
 
-  return { reference: data.reference ?? '', authorizationUrl: data.authorization_url }
+  return { reference: data.reference, authorizationUrl: data.authorization_url }
 }
 
 export interface VerifiedPayment {
   success: boolean
   status: string | null
   amount: number | null
+  currency: string | null
+  reference: string | null
 }
 
 /** Verifies a payment by its gateway reference. */
@@ -75,11 +75,17 @@ export async function verifyPayment(reference: string): Promise<VerifiedPayment 
     },
   })
   const body = (await response.json().catch(() => null)) as
-    | { data?: { status?: string; amount?: number } | null }
+    | { data?: { status?: string; amount?: number; currency?: string; reference?: string } | null }
     | null
   const data = body?.data
   if (!response.ok || !data) return null
-  return { success: data.status === 'success', status: data.status ?? null, amount: data.amount ?? null }
+  return {
+    success: data.status === 'success',
+    status: data.status ?? null,
+    amount: data.amount ?? null,
+    currency: data.currency ?? null,
+    reference: data.reference ?? null,
+  }
 }
 
 /**
@@ -100,8 +106,10 @@ export function isValidWebhookSignature(input: {
   const expected = crypto
     .createHmac('sha512', secret)
     .update(rawBody)
-    .digest('hex')
-  return expected === signature
+    .digest()
+  if (!/^[\da-f]{128}$/i.test(signature)) return false
+  const provided = Buffer.from(signature, 'hex')
+  return provided.length === expected.length && crypto.timingSafeEqual(expected, provided)
 }
 
 export interface CreditResult {
@@ -110,54 +118,102 @@ export interface CreditResult {
   balance: number
 }
 
+export class PaymentIntentError extends Error {}
+
 /**
  * Credits the wallet and records the funding transaction exactly once.
  *
- * Safe to call from both the verify endpoint and the webhook: the unique
- * constraint on `Transaction.ref` makes a repeated credit a no-op.
+ * The persisted, user-bound payment intent is the source of truth for the
+ * amount and currency. Both the verify endpoint and webhook use this function.
  */
 export async function creditWalletAfterSuccessfulPayment(input: {
   userId: string
-  amount: number
   ref: string
+  amountKobo: number
+  currency: string
   title?: string
   subtitle?: string
 }): Promise<CreditResult> {
-  const existing = await prisma.transaction.findUnique({ where: { ref: input.ref } })
-  if (existing) {
-    const user = await prisma.user.findUnique({ where: { id: input.userId } })
-    return { credited: false, alreadyCredited: true, balance: user?.balance ?? 0 }
-  }
+  const result = await prisma.$transaction(async (tx) => {
+    const payment = await tx.walletPayment.findUnique({ where: { reference: input.ref } })
+    if (!payment || payment.userId !== input.userId) {
+      throw new PaymentIntentError('Payment reference does not belong to this user.')
+    }
 
-  const result = await prisma.$transaction([
-    prisma.user.update({
-      where: { id: input.userId },
-      data: { balance: { increment: input.amount } },
-    }),
-    prisma.transaction.create({
+    if (
+      !Number.isSafeInteger(input.amountKobo) ||
+      input.amountKobo !== payment.amount * 100 ||
+      input.currency !== payment.currency
+    ) {
+      throw new PaymentIntentError('Payment amount or currency does not match the intent.')
+    }
+
+    if (payment.status === 'Credited') {
+      const user = await tx.user.findUnique({
+        where: { id: payment.userId },
+        select: { balance: true },
+      })
+      if (!user) throw new PaymentIntentError('Payment owner no longer exists.')
+      return { credited: false, alreadyCredited: true, balance: user.balance }
+    }
+    if (payment.status !== 'Pending') {
+      throw new PaymentIntentError('Payment intent is not pending.')
+    }
+
+    const claimed = await tx.walletPayment.updateMany({
+      where: { id: payment.id, status: 'Pending' },
+      data: { status: 'Credited', completedAt: new Date() },
+    })
+    if (claimed.count !== 1) {
+      const current = await tx.walletPayment.findUnique({ where: { id: payment.id } })
+      if (current?.status !== 'Credited') {
+        throw new PaymentIntentError('Payment intent could not be settled.')
+      }
+      const user = await tx.user.findUnique({
+        where: { id: payment.userId },
+        select: { balance: true },
+      })
+      if (!user) throw new PaymentIntentError('Payment owner no longer exists.')
+      return { credited: false, alreadyCredited: true, balance: user.balance }
+    }
+
+    const user = await tx.user.update({
+      where: { id: payment.userId },
+      data: { balance: { increment: payment.amount } },
+      select: { balance: true },
+    })
+    await tx.transaction.create({
       data: {
-        userId: input.userId,
+        userId: payment.userId,
         title: input.title ?? 'Wallet Funding',
         subtitle: input.subtitle ?? 'Card Payment',
-        amount: input.amount,
+        amount: payment.amount,
         status: 'Successful',
         phone: '-',
-        ref: input.ref,
+        ref: payment.reference,
         typeKey: 'w',
         date: new Date(),
       },
-    }),
-  ])
-
-  await writeAuditLog({
-    actorType: 'system',
-    actorId: input.userId,
-    customerId: input.userId,
-    transactionRef: input.ref,
-    eventType: 'wallet.credit',
-    outcome: 'success',
-    metadata: { amount: input.amount, title: input.title, subtitle: input.subtitle },
+    })
+    return { credited: true, alreadyCredited: false, balance: user.balance }
   })
 
-  return { credited: true, alreadyCredited: false, balance: result[0].balance }
+  if (result.credited) {
+    await writeAuditLog({
+      actorType: 'system',
+      actorId: input.userId,
+      customerId: input.userId,
+      transactionRef: input.ref,
+      eventType: 'wallet.credit',
+      outcome: 'success',
+      metadata: {
+        amount: input.amountKobo / 100,
+        currency: input.currency,
+        title: input.title,
+        subtitle: input.subtitle,
+      },
+    })
+  }
+
+  return result
 }

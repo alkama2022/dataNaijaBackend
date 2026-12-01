@@ -198,6 +198,11 @@ function providerConfigured(): boolean {
   }
 }
 
+/** True when the validated live HTTP provider settings are present. */
+export function isDataProviderConfigured(): boolean {
+  return providerConfigured()
+}
+
 async function providerRequest(
   path: string,
   body: object

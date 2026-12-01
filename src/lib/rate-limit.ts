@@ -1,9 +1,4 @@
-/**
- * Minimal in-process rate limiter.
- *
- * Fixed-window counter kept in process memory. Suitable for single-instance
- * deployments; move to a shared store (Redis) when running multiple instances.
- */
+import { prisma } from '@/lib/prisma'
 
 export interface RateLimitOptions {
   /** Max number of requests allowed inside the window. */
@@ -20,31 +15,58 @@ export interface RateLimitResult {
   remaining: number
 }
 
-interface Hit {
+interface RateLimitRow {
   count: number
-  resetAt: number
+  resetAt: Date
 }
 
-const hits = new Map<string, Hit>()
+const CLEANUP_INTERVAL_MS = 15 * 60_000
+let nextCleanupAt = 0
 
-export function consume(key: string, options: RateLimitOptions): RateLimitResult {
+/** Atomically consumes a shared PostgreSQL fixed-window rate-limit bucket. */
+export async function consume(
+  key: string,
+  options: RateLimitOptions
+): Promise<RateLimitResult> {
+  if (!key || !Number.isInteger(options.limit) || options.limit < 1 ||
+      !Number.isInteger(options.windowMs) || options.windowMs < 1) {
+    throw new RangeError('Rate limit key, limit, and window must be valid.')
+  }
+
   const now = Date.now()
-  const entry = hits.get(key)
-
-  if (!entry || entry.resetAt <= now) {
-    hits.set(key, { count: 1, resetAt: now + options.windowMs })
-    return { allowed: true, retryAfterMs: 0, remaining: Math.max(0, options.limit - 1) }
+  if (now >= nextCleanupAt) {
+    nextCleanupAt = now + CLEANUP_INTERVAL_MS
+    await prisma.rateLimitBucket.deleteMany({ where: { resetAt: { lt: new Date(now) } } })
   }
 
-  if (entry.count >= options.limit) {
-    return { allowed: false, retryAfterMs: entry.resetAt - now, remaining: 0 }
-  }
+  const rows = await prisma.$queryRaw<RateLimitRow[]>`
+    INSERT INTO "RateLimitBucket" ("key", "count", "resetAt")
+    VALUES (${key}, 1, CURRENT_TIMESTAMP + (${options.windowMs} * INTERVAL '1 millisecond'))
+    ON CONFLICT ("key") DO UPDATE
+    SET
+      "count" = CASE
+        WHEN "RateLimitBucket"."resetAt" <= CURRENT_TIMESTAMP THEN 1
+        ELSE "RateLimitBucket"."count" + 1
+      END,
+      "resetAt" = CASE
+        WHEN "RateLimitBucket"."resetAt" <= CURRENT_TIMESTAMP
+          THEN CURRENT_TIMESTAMP + (${options.windowMs} * INTERVAL '1 millisecond')
+        ELSE "RateLimitBucket"."resetAt"
+      END
+    RETURNING "count", "resetAt"
+  `
+  const bucket = rows[0]
+  if (!bucket) throw new Error('Rate limit bucket could not be updated.')
 
-  entry.count += 1
-  return { allowed: true, retryAfterMs: 0, remaining: Math.max(0, options.limit - entry.count) }
+  const allowed = bucket.count <= options.limit
+  return {
+    allowed,
+    retryAfterMs: allowed ? 0 : Math.max(bucket.resetAt.getTime() - Date.now(), 0),
+    remaining: Math.max(options.limit - bucket.count, 0),
+  }
 }
 
-/** Clears the counter for a key. */
-export function resetRateLimit(key: string): void {
-  hits.delete(key)
+/** Clears a bucket, primarily for isolated tests. */
+export async function resetRateLimit(key: string): Promise<void> {
+  await prisma.rateLimitBucket.deleteMany({ where: { key } })
 }

@@ -12,10 +12,10 @@ import { writeAuditLog } from '@/lib/audit'
  * Purchase a data bundle.
  * Protected route: requires `Authorization: Bearer <token>`.
  *
- * The money rules live in `src/lib/purchases.ts`:
+ * The money and delivery rules live in `src/lib/purchases.ts`:
  *  1. the price comes from the catalogue, never from the client;
- *  2. the debit is conditional, so the wallet can never go negative;
- *  3. the reference is random, so two purchases never collide;
+ *  2. the wallet debit is reserved before delivery and is conditional;
+ *  3. provider-confirmed delivery is required for a Successful status;
  *  4. an `Idempotency-Key` header makes a retried request free.
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
@@ -37,7 +37,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     const { network, type, dataType, phone, planId } = parsed.data
 
-    const rateLimit = consume(`purchase:${userId}`, { limit: 5, windowMs: 60_000 })
+    const rateLimit = await consume(`purchase:${userId}`, { limit: 5, windowMs: 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many purchase attempts. Please try again later.' },
@@ -69,17 +69,23 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       actorId: userId,
       customerId: userId,
       transactionRef: result.transaction.ref,
-      eventType: 'purchase.success',
-      outcome: 'success',
-      metadata: { network, planId, replayed: result.replayed, newBalance: result.newBalance },
+      eventType: result.pending ? 'purchase.pending' : 'purchase.success',
+      outcome: result.pending ? 'skipped' : 'success',
+      metadata: {
+        network,
+        planId,
+        replayed: result.replayed,
+        pending: result.pending,
+        newBalance: result.newBalance,
+      },
     })
 
-    // A referred customer who just completed a purchase earns their referrer
-    // the first-purchase bonus, or the commission on every later purchase.
-    // Replayed purchases are skipped: the reward belongs to the first charge.
-    if (!result.replayed) {
+    // The payout ledger makes this safe on retries, so a failed reward write
+    // can be completed by the next request without paying twice.
+    if (!result.pending) {
       await creditReferralForPurchase({
         buyerId: userId,
+        transactionRef: result.transaction.ref,
         amount: Math.abs(result.transaction.amount),
         cost: result.cost,
       })
@@ -90,7 +96,11 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       transaction: result.transaction,
       newBalance: result.newBalance,
       replayed: result.replayed,
-    })
+      pending: result.pending,
+      ...(result.pending
+        ? { message: 'Your order is being verified. The funds remain reserved.' }
+        : {}),
+    }, { status: result.pending ? 202 : 200 })
   } catch (error) {
     if (error instanceof PurchaseError) {
       return NextResponse.json({ error: error.message }, { status: error.status })

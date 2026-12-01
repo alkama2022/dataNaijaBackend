@@ -78,6 +78,10 @@ The API will be available at `http://localhost:3000/api/...`
 | `NEXT_PUBLIC_APP_URL` | No | Public URL of the app |
 | `CRON_SECRET` | For Auto-Buy | Shared secret that authorises the scheduler endpoint |
 | `ADMIN_API_KEY` | For the admin API | Shared key that authorises `/api/admin/auto-buy` |
+| `PAYSTACK_SECRET_KEY` | For live wallet funding | Paystack secret key; production funding fails closed if absent |
+| `PAYSTACK_CALLBACK_URL` | For live wallet funding | Optional return URL after hosted checkout |
+| `DATA_PROVIDER_BASE_URL` | For live data delivery | HTTPS base URL for the supplier adapter in production |
+| `DATA_PROVIDER_API_KEY` | For live data delivery | Bearer key for the supplier adapter |
 
 ## API Endpoints
 
@@ -90,8 +94,9 @@ All authenticated endpoints require `Authorization: Bearer <token>`.
 | GET | `/api/networks` | List active networks | No |
 | GET | `/api/data-plans?network=MTN&type=SME` | List data plans | No |
 | POST | `/api/purchase` | Purchase data bundle | Yes |
+| POST | `/api/purchase/reconcile` | Recheck a pending data order by transaction reference | Yes |
 | GET | `/api/wallet/balance` | Current balance | Yes |
-| POST | `/api/wallet/fund` | Simulate wallet funding | Yes |
+| POST | `/api/wallet/fund` | Initialize Paystack wallet funding (local simulation outside production only) | Yes |
 | GET | `/api/wallet/transactions` | Transaction list with filters | Yes |
 | GET | `/api/transactions/:id` | Single transaction detail | Yes |
 | POST | `/api/kyc/verify` | Submit BVN/NIN verification | Yes |
@@ -177,13 +182,33 @@ assignments only.
 **Things the panel does not do yet** — it says so on the screen rather
 than pretending:
 
-- The purchase flow does not route orders through the providers yet, so the
-  provider ranking is a preview and the provider health only reflects the
-  orders that were recorded with a provider.
-- The referral commission rules are stored and shown, but the purchase flow
-  does not pay them out yet.
+- Data purchases use the configured `DATA_PROVIDER_*` HTTP adapter. The
+  admin provider ranking records cost attribution; it does not select among
+  multiple supplier credentials.
+- Provider-ambiguous orders remain `Pending` with funds reserved. Retrying
+  with the original `Idempotency-Key`, or calling
+  `/api/purchase/reconcile` with the returned transaction reference, rechecks
+  delivery; staff can also resolve held orders from the admin panel.
+- Referral rewards are paid only after data delivery is confirmed.
 - There are no live provider health checks, so the uptime is a configured
   value.
+
+### Wallet funding and data purchase safety
+
+Live funding creates a user-bound `WalletPayment` intent before Paystack is
+initialized. The webhook (`charge.success`) and the authenticated verify
+endpoint both require the exact reference, amount, and `NGN` currency; they
+settle an intent only once. Production wallet funding returns `503` rather
+than simulating a credit when Paystack is not configured.
+
+Data purchase requests reserve the catalogue price from the wallet before
+asking the supplier to deliver. A confirmed delivery changes the transaction
+to `Successful`; an uncertain result stays `Pending` and the reserved amount
+is not automatically refunded. Clients should send and persist one
+`Idempotency-Key` per purchase attempt, including while retrying a pending
+order. Configure the provider's purchase operation to treat that key as
+idempotent. Shared API rate limits are stored in PostgreSQL, so apply the
+Prisma schema before deploying these changes.
 
 ## Auto-Buy
 

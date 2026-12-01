@@ -28,7 +28,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     const { phone, password } = parsed.data
 
-    const rateLimit = consume(`signin:${phone}`, { limit: 5, windowMs: 15 * 60_000 })
+    const rateLimit = await consume(`signin:${phone}`, { limit: 5, windowMs: 15 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many sign-in attempts. Please try again later.' },

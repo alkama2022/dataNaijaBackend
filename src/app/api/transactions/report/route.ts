@@ -35,7 +35,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     const { transactionId, category, message } = parsed.data
 
-    const rateLimit = consume(`report:${userId}`, { limit: 5, windowMs: 60 * 60_000 })
+    const rateLimit = await consume(`report:${userId}`, { limit: 5, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many reports. Please try again later.' },

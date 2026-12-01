@@ -9,6 +9,9 @@ import { prisma } from '@/lib/prisma'
 
 /** Removes every row from the tables the tests use. */
 export async function resetDatabase(): Promise<void> {
+  await prisma.walletPayment.deleteMany()
+  await prisma.rateLimitBucket.deleteMany()
+  await prisma.referralReward.deleteMany()
   await prisma.autoBuyExecution.deleteMany()
   await prisma.autoBuySchedule.deleteMany()
   await prisma.transaction.deleteMany()
@@ -69,6 +72,7 @@ export async function createUser(
     isSuspended: boolean
     role: string
     kycVerified: boolean
+    referredBy: string
   }> = {}
 ) {
   return await prisma.user.create({
@@ -84,6 +88,7 @@ export async function createUser(
       isSuspended: overrides.isSuspended ?? false,
       role: overrides.role ?? 'User',
       kycVerified: overrides.kycVerified ?? false,
+      referredBy: overrides.referredBy,
       referralCode: `REF${Math.floor(Math.random() * 1_000_000)}`,
     },
   })

@@ -47,6 +47,8 @@ const skippedCredit: ReferralCredit = {
  */
 export async function creditReferralForPurchase(input: {
   buyerId: string
+  /** Unique reference of the completed purchase transaction. */
+  transactionRef: string
   /** Price charged for the purchase, in Naira (positive). */
   amount: number
   /** Provider cost for the purchase, in Naira. Profit = amount - cost. */
@@ -79,71 +81,105 @@ export async function creditReferralForPurchase(input: {
     return { ...skippedCredit, friendId: input.buyerId }
   }
 
-  const existing = await prisma.referral.findFirst({
-    where: { referrerId: referrer.id, friendId: input.buyerId },
-  })
+  const result = await prisma.$transaction(async (tx) => {
+    // Serialize rewards for a referrer so the first-purchase bonus and
+    // monthly cap are consistent across concurrent purchases.
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${referrer.id} FOR UPDATE`
 
-  const firstPurchase = !existing
-  const profit = Math.max(0, input.amount - (input.cost ?? 0))
-  const reward = firstPurchase
-    ? Math.max(0, settingNumber(settings, 'referral.firstBonus'))
-    : Math.max(0, Math.floor((profit * settingNumber(settings, 'referral.commissionPct')) / 100))
+    const alreadyRewarded = await tx.referralReward.findUnique({
+      where: { transactionRef: input.transactionRef },
+    })
+    if (alreadyRewarded) {
+      return {
+        referrerId: referrer.id,
+        friendId: input.buyerId,
+        amount: 0,
+        firstPurchase: alreadyRewarded.firstPurchase,
+        skipped: true,
+      }
+    }
 
-  // One payout per customer per month at most.
-  const monthStart = new Date()
-  monthStart.setDate(1)
-  monthStart.setHours(0, 0, 0, 0)
-  const monthEarnings = await prisma.referral.aggregate({
-    where: { referrerId: referrer.id, createdAt: { gte: monthStart } },
-    _sum: { earned: true },
-  })
-  const paidThisMonth = monthEarnings._sum?.earned ?? 0
-  const cap = settingNumber(settings, 'referral.monthlyCap')
-  const payout = Math.min(reward, Math.max(0, cap - paidThisMonth))
-  if (payout <= 0) {
-    return { referrerId: referrer.id, friendId: input.buyerId, amount: 0, firstPurchase, skipped: true }
-  }
+    const existing = await tx.referral.findFirst({
+      where: { referrerId: referrer.id, friendId: input.buyerId },
+    })
+    const firstPurchase = !existing
+    const profit = Math.max(0, input.amount - (input.cost ?? 0))
+    const reward = firstPurchase
+      ? Math.max(0, settingNumber(settings, 'referral.firstBonus'))
+      : Math.max(
+          0,
+          Math.floor((profit * settingNumber(settings, 'referral.commissionPct')) / 100)
+        )
 
-  if (firstPurchase) {
-    try {
-      await prisma.referral.create({
+    const monthStart = new Date()
+    monthStart.setDate(1)
+    monthStart.setHours(0, 0, 0, 0)
+    const monthEarnings = await tx.referralReward.aggregate({
+      where: { referrerId: referrer.id, createdAt: { gte: monthStart } },
+      _sum: { amount: true },
+    })
+    const paidThisMonth = monthEarnings._sum?.amount ?? 0
+    const cap = settingNumber(settings, 'referral.monthlyCap')
+    const payout = Math.min(reward, Math.max(0, cap - paidThisMonth))
+
+    await tx.referralReward.create({
+      data: {
+        transactionRef: input.transactionRef,
+        referrerId: referrer.id,
+        friendId: input.buyerId,
+        amount: payout,
+        firstPurchase,
+      },
+    })
+
+    if (firstPurchase) {
+      await tx.referral.create({
         data: {
           referrerId: referrer.id,
           friendId: input.buyerId,
-          friendName: referrer.fullName,
+          friendName: buyer.fullName,
           friendStatus: 'Active',
           earned: payout,
-          createdAt: new Date(),
         },
       })
-    } catch (err: unknown) {
-      const prismaErr = err as { code?: string }
-      if (prismaErr?.code === 'P2002') {
-        // Race: another request already credited the first-purchase bonus
-        return { referrerId: referrer.id, friendId: input.buyerId, amount: 0, firstPurchase: true, skipped: true }
-      }
-      throw err
+    } else if (existing && payout > 0) {
+      await tx.referral.update({
+        where: { id: existing.id },
+        data: { earned: { increment: payout }, friendStatus: 'Active' },
+      })
     }
-  } else if (existing) {
-    await prisma.referral.update({
-      where: { id: existing.id },
-      data: { earned: { increment: payout }, friendStatus: 'Active' },
+
+    if (payout > 0) {
+      await tx.user.update({
+        where: { id: referrer.id },
+        data: { referralBonus: { increment: payout } },
+      })
+    }
+
+    return {
+      referrerId: referrer.id,
+      friendId: input.buyerId,
+      amount: payout,
+      firstPurchase,
+      skipped: payout <= 0,
+    }
+  })
+
+  if (result.amount > 0) {
+    await writeAuditLog({
+      actorType: 'system',
+      actorId: referrer.id,
+      customerId: input.buyerId,
+      transactionRef: input.transactionRef,
+      eventType: 'referral.reward',
+      outcome: 'success',
+      metadata: {
+        referrerId: referrer.id,
+        payout: result.amount,
+        firstPurchase: result.firstPurchase,
+      },
     })
   }
 
-  await prisma.user.update({
-    where: { id: referrer.id },
-    data: { referralBonus: { increment: payout } },
-  })
-
-  await writeAuditLog({
-    actorType: 'system',
-    actorId: referrer.id,
-    customerId: input.buyerId,
-    eventType: 'referral.reward',
-    outcome: 'success',
-    metadata: { referrerId: referrer.id, payout, firstPurchase },
-  })
-
-  return { referrerId: referrer.id, friendId: input.buyerId, amount: payout, firstPurchase, skipped: false }
+  return result
 }
