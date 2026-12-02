@@ -8,9 +8,14 @@ export const phoneSchema = z.string().regex(
 )
 
 export const signinSchema = z.object({
-  phone: phoneSchema,
+  // Accept the Flutter app's identifier field or the legacy `phone` key.
+  identifier: z.string().trim().min(1, 'Phone or email is required').optional(),
+  phone: z.string().trim().min(1).optional(),
   password: z.string().min(6, 'Password must be at least 6 characters'),
-})
+}).refine(
+  (value) => Boolean(value.identifier || value.phone),
+  { message: 'Phone or email is required', path: ['identifier'] }
+)
 
 export const signupSchema = z.object({
   fullName: z.string().min(2, 'Full name is required'),

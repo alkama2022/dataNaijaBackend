@@ -50,35 +50,6 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       },
     })
 
-    export const GET = withLogging(async function GET(request: NextRequest) {
-      try {
-        const auth = await authenticateRequest(request)
-        if (!auth.ok) {
-          return NextResponse.json({ error: auth.error }, { status: auth.status })
-        }
-
-        const reports = await prisma.transactionReport.findMany({
-          where: { userId: auth.userId },
-          include: {
-            transaction: {
-              select: {
-                id: true,
-                ref: true,
-                title: true,
-                status: true,
-              },
-            },
-          },
-          orderBy: { createdAt: 'desc' },
-        })
-
-        return NextResponse.json(reports)
-      } catch (error) {
-        logger.error({ requestId: 'unknown', event: 'transaction.report.list.error', error })
-        return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
-      }
-    })
-
     if (!transaction) {
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
     }
@@ -126,6 +97,35 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     })
   } catch (error) {
     logger.error({ requestId: 'unknown', event: 'transaction.report.error', error })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+})
+
+export const GET = withLogging(async function GET(request: NextRequest) {
+  try {
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
+    }
+
+    const reports = await prisma.transactionReport.findMany({
+      where: { userId: auth.userId },
+      include: {
+        transaction: {
+          select: {
+            id: true,
+            ref: true,
+            title: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+
+    return NextResponse.json(reports)
+  } catch (error) {
+    logger.error({ requestId: 'unknown', event: 'transaction.report.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 })

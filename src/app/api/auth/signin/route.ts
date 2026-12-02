@@ -26,9 +26,12 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const { phone, password } = parsed.data
+    const identifier = (parsed.data.identifier ?? parsed.data.phone ?? '').trim()
+    const password = parsed.data.password
+    const isEmail = identifier.includes('@')
+    const phone = isEmail ? undefined : identifier
 
-    const rateLimit = await consume(`signin:${phone}`, { limit: 5, windowMs: 15 * 60_000 })
+    const rateLimit = await consume(`signin:${identifier}`, { limit: 5, windowMs: 15 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many sign-in attempts. Please try again later.' },
@@ -36,7 +39,9 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const user = await prisma.user.findUnique({ where: { phone } })
+    const user = isEmail
+      ? await prisma.user.findUnique({ where: { email: identifier } })
+      : await prisma.user.findUnique({ where: { phone: phone! } })
     if (!user) {
       // Generic message to prevent phone enumeration.
       await writeAuditLog({
@@ -46,6 +51,13 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         metadata: { reason: 'user_not_found' },
       })
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
+    }
+
+    if (user.isSuspended) {
+      return NextResponse.json(
+        { error: 'This account has been suspended. Contact support.' },
+        { status: 403 }
+      )
     }
 
     const passwordMatches = await bcrypt.compare(password, user.passwordHash)

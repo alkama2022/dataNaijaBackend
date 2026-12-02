@@ -7,6 +7,7 @@ import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 import { writeAuditLog } from '@/lib/audit'
 import bcrypt from 'bcryptjs'
+import { randomBytes } from 'crypto'
 
 /**
  * Create a new account.
@@ -58,12 +59,13 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     }
 
     // Generate a simple unique referral code: first letters of name + 4 random digits
-    const referralCode =
+    const initials =
       fullName
-        .split(' ')
+        .split(/\s+/)
+        .filter(Boolean)
         .map((part) => part[0]?.toUpperCase())
-        .join('') +
-      Math.floor(1000 + Math.random() * 9000)
+        .join('')
+    const referralCode = `${initials}${randomBytes(4).toString('hex').toUpperCase()}`
 
     const passwordHash = await bcrypt.hash(password, 10)
 
@@ -101,6 +103,8 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         phone: user.phone,
         balance: user.balance,
         kycVerified: user.kycVerified,
+        fingerprintEnabled: user.fingerprintEnabled,
+        balanceHidden: user.balanceHidden,
         referralBonus: user.referralBonus,
       },
     })
