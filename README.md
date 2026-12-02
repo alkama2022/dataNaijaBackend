@@ -68,6 +68,10 @@ npm run db:push
 npm run dev
 ```
 
+For an existing deployment, run `npm run db:push` after updating the code. This
+adds the nullable `ReferralReward.reversedAt` field used to record referral
+reward reversals without deleting their ledger entries.
+
 The API will be available at `http://localhost:3000/api/...`
 
 ## Environment Variables

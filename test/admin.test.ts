@@ -472,7 +472,9 @@ describe('the order operations', () => {
     await refundHeldOrder(transaction.id)
 
     expect((await prisma.user.findUnique({ where: { id: referrer.id } }))?.referralBonus).toBe(0)
-    expect((await prisma.referral.findFirst({ where: { friendId: buyer.id } })).earned).toBe(0)
+    expect(
+      (await prisma.referral.findFirst({ where: { friendId: buyer.id } }))?.earned
+    ).toBe(0)
     expect(
       (await prisma.referralReward.findUnique({ where: { transactionRef: transaction.ref } }))
         ?.reversedAt
