@@ -1,6 +1,8 @@
 import { randomBytes } from 'crypto'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
+import { reverseReferralForPurchase } from '@/lib/referrals'
+import { writeAuditLog } from '@/lib/audit'
 import { selectProviderForPlan } from '@/lib/provider-routing'
 import {
   defaultDataProvider,
@@ -252,7 +254,11 @@ async function processExistingPurchase(
       409
     )
   }
-  if (transaction.status !== 'Pending' || !transaction.planId || !transaction.plan) {
+  if (
+    !['Pending', 'Processing'].includes(transaction.status) ||
+    !transaction.planId ||
+    !transaction.plan
+  ) {
     return {
       transaction: present(transaction),
       newBalance: balance,
@@ -280,7 +286,104 @@ async function processExistingPurchase(
     plan: transaction.plan as NonNullable<Awaited<ReturnType<typeof resolveBundle>>>,
     provider,
     replayed: true,
+    alreadyProcessing: transaction.status === 'Processing',
   })
+}
+
+function isUnresolved(status: string): boolean {
+  return status === 'Pending' || status === 'Processing'
+}
+
+async function currentResult(
+  transactionId: string,
+  userId: string,
+  replayed: boolean,
+  completedNow = false
+): Promise<PurchaseResult> {
+  const current = await prisma.transaction.findUnique({
+    where: { id: transactionId },
+  })
+  if (!current) throw new Error('Purchase transaction disappeared.')
+  return {
+    transaction: present(current),
+    newBalance: await balanceFor(userId),
+    replayed,
+    completedNow,
+    pending: isUnresolved(current.status),
+    providerId: current.providerId,
+    cost: current.providerCost,
+  }
+}
+
+async function settleProcessingPurchase(input: {
+  transaction: ExistingPurchase
+  providerReference: string | null
+  replayed: boolean
+}): Promise<PurchaseResult> {
+  const settled = await prisma.transaction.updateMany({
+    where: { id: input.transaction.id, status: 'Processing' },
+    data: {
+      status: 'Successful',
+      providerReference: input.providerReference,
+    },
+  })
+  const result = await currentResult(
+    input.transaction.id,
+    input.transaction.userId,
+    input.replayed,
+    settled.count === 1
+  )
+  if (result.transaction.status !== 'Successful' && !result.pending) {
+    throw new Error('Provider confirmed delivery after the order was closed.')
+  }
+  return result
+}
+
+async function refundDefinitivelyFailedPurchase(input: {
+  transaction: ExistingPurchase
+  providerReference: string | null
+  error?: string
+  replayed: boolean
+}): Promise<PurchaseResult> {
+  const amount = Math.abs(input.transaction.amount)
+  const refunded = await prisma.$transaction(async (tx) => {
+    const update = await tx.transaction.updateMany({
+      where: { id: input.transaction.id, status: 'Processing' },
+      data: {
+        status: 'Failed',
+        providerReference: input.providerReference,
+      },
+    })
+    if (update.count !== 1) return false
+
+    await tx.user.update({
+      where: { id: input.transaction.userId },
+      data: { balance: { increment: amount } },
+    })
+    await reverseReferralForPurchase(tx, input.transaction.ref)
+    return true
+  })
+
+  if (refunded) {
+    await writeAuditLog({
+      actorType: 'system',
+      customerId: input.transaction.userId,
+      transactionRef: input.transaction.ref,
+      eventType: 'purchase.refund',
+      outcome: 'success',
+      metadata: {
+        amount,
+        providerReference: input.providerReference,
+        reason: input.error ?? 'Provider definitively rejected the purchase.',
+      },
+    })
+  }
+
+  return await currentResult(
+    input.transaction.id,
+    input.transaction.userId,
+    input.replayed
+  )
 }
 
 async function attemptDelivery(input: {
@@ -288,10 +391,46 @@ async function attemptDelivery(input: {
   plan: NonNullable<Awaited<ReturnType<typeof resolveBundle>>>
   provider: DataProvider
   replayed: boolean
+  alreadyProcessing?: boolean
 }): Promise<PurchaseResult> {
   const transaction = input.transaction
   let providerReference = transaction.providerReference
-  let confirmed = false
+
+  if (input.alreadyProcessing) {
+    if (!input.provider.verifyDelivery) {
+      return await currentResult(transaction.id, transaction.userId, input.replayed)
+    }
+
+    const verification = await input.provider.verifyDelivery({
+      clientRef: transaction.ref,
+      providerReference,
+      phone: transaction.phone,
+    })
+    if (verification.success) {
+      return await settleProcessingPurchase({
+        transaction,
+        providerReference,
+        replayed: input.replayed,
+      })
+    }
+    if (verification.outcome === 'failed') {
+      return await refundDefinitivelyFailedPurchase({
+        transaction,
+        providerReference,
+        error: verification.error,
+        replayed: input.replayed,
+      })
+    }
+    return await currentResult(transaction.id, transaction.userId, input.replayed)
+  }
+
+  const claimed = await prisma.transaction.updateMany({
+    where: { id: transaction.id, status: 'Pending' },
+    data: { status: 'Processing' },
+  })
+  if (claimed.count !== 1) {
+    return await currentResult(transaction.id, transaction.userId, input.replayed)
+  }
 
   if (providerReference && input.provider.verifyDelivery) {
     const verification = await input.provider.verifyDelivery({
@@ -299,73 +438,105 @@ async function attemptDelivery(input: {
       providerReference,
       phone: transaction.phone,
     })
-    confirmed = verification.success
-  }
-
-  if (!confirmed) {
-    const purchase = await input.provider.purchase(
-      providerInput(
-        input.plan,
-        transaction.phone,
-        Math.abs(transaction.amount),
-        transaction.ref
-      )
-    )
-    if (purchase.reference && purchase.reference !== providerReference) {
-      providerReference = purchase.reference
-      await prisma.transaction.updateMany({
-        where: { id: transaction.id, status: 'Pending' },
-        data: { providerReference },
-      })
-    }
-    confirmed = purchase.success
-
-    if (confirmed && input.provider.verifyDelivery) {
-      const verification = await input.provider.verifyDelivery({
-        clientRef: transaction.ref,
+    if (verification.success) {
+      return await settleProcessingPurchase({
+        transaction,
         providerReference,
-        phone: transaction.phone,
+        replayed: input.replayed,
       })
-      confirmed = verification.success
     }
+    if (verification.outcome === 'failed') {
+      return await refundDefinitivelyFailedPurchase({
+        transaction,
+        providerReference,
+        error: verification.error,
+        replayed: input.replayed,
+      })
+    }
+    return await currentResult(transaction.id, transaction.userId, input.replayed)
   }
 
-  if (!confirmed) {
-    const current = await prisma.transaction.findUnique({
-      where: { id: transaction.id },
+  const purchase = await input.provider.purchase(
+    providerInput(
+      input.plan,
+      transaction.phone,
+      Math.abs(transaction.amount),
+      transaction.ref
+    )
+  )
+  if (purchase.reference) {
+    providerReference = purchase.reference
+    await prisma.transaction.updateMany({
+      where: { id: transaction.id, status: 'Processing' },
+      data: { providerReference },
     })
-    if (!current) throw new Error('Pending purchase transaction disappeared.')
-    return {
-      transaction: present(current),
-      newBalance: await balanceFor(transaction.userId),
-      replayed: input.replayed,
-      completedNow: false,
-      pending: current.status === 'Pending',
-      providerId: current.providerId,
-      cost: current.providerCost,
-    }
   }
 
-  const settled = await prisma.transaction.updateMany({
-    where: { id: transaction.id, status: 'Pending' },
-    data: { status: 'Successful', providerReference },
-  })
-  const current = await prisma.transaction.findUnique({
-    where: { id: transaction.id },
-  })
-  if (!current) throw new Error('Purchase transaction disappeared during settlement.')
-  if (current.status !== 'Successful') {
-    throw new Error('Provider confirmed delivery after the order was closed.')
+  if (!purchase.success && purchase.outcome === 'failed') {
+    return await refundDefinitivelyFailedPurchase({
+      transaction,
+      providerReference,
+      error: purchase.error,
+      replayed: input.replayed,
+    })
   }
-  return {
-    transaction: present(current),
-    newBalance: await balanceFor(transaction.userId),
+
+  if (!purchase.success) {
+    if (!input.provider.verifyDelivery) {
+      return await currentResult(transaction.id, transaction.userId, input.replayed)
+    }
+    const verification = await input.provider.verifyDelivery({
+      clientRef: transaction.ref,
+      providerReference,
+      phone: transaction.phone,
+    })
+    if (verification.success) {
+      return await settleProcessingPurchase({
+        transaction,
+        providerReference,
+        replayed: input.replayed,
+      })
+    }
+    if (verification.outcome === 'failed') {
+      return await refundDefinitivelyFailedPurchase({
+        transaction,
+        providerReference,
+        error: verification.error,
+        replayed: input.replayed,
+      })
+    }
+    return await currentResult(transaction.id, transaction.userId, input.replayed)
+  }
+
+  if (input.provider.verifyDelivery) {
+    const verification = await input.provider.verifyDelivery({
+      clientRef: transaction.ref,
+      providerReference,
+      phone: transaction.phone,
+    })
+    if (verification.success) {
+      return await settleProcessingPurchase({
+        transaction,
+        providerReference,
+        replayed: input.replayed,
+      })
+    }
+    if (verification.outcome === 'failed') {
+      return await refundDefinitivelyFailedPurchase({
+        transaction,
+        providerReference,
+        error: verification.error,
+        replayed: input.replayed,
+      })
+    }
+    return await currentResult(transaction.id, transaction.userId, input.replayed)
+  }
+
+  return await settleProcessingPurchase({
+    transaction,
+    providerReference,
     replayed: input.replayed,
-    completedNow: settled.count === 1,
-    pending: false,
-    providerId: current.providerId,
-    cost: current.providerCost,
-  }
+  })
 }
 
 /**

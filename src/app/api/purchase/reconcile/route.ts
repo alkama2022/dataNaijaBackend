@@ -54,7 +54,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       metadata: { replayed: result.replayed, pending: result.pending },
     })
 
-    if (!result.pending) {
+    if (result.transaction.status === 'Successful') {
       await creditReferralForPurchase({
         buyerId: auth.userId,
         transactionRef: result.transaction.ref,
@@ -65,14 +65,16 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     return NextResponse.json(
       {
-        success: true,
+        success: result.transaction.status === 'Successful',
         transaction: result.transaction,
         newBalance: result.newBalance,
         replayed: result.replayed,
         pending: result.pending,
         ...(result.pending
           ? { message: 'Your order is still being verified. The funds remain reserved.' }
-          : {}),
+          : result.transaction.status === 'Failed'
+            ? { message: 'The provider rejected the purchase. Your reserved funds were returned.' }
+            : {}),
       },
       { status: result.pending ? 202 : 200 }
     )

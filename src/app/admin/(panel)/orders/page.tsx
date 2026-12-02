@@ -27,8 +27,9 @@ export default async function AdminOrdersPage({
 
       <Note>
         Orders held for review had an unclear answer from the provider. Check
-        with the provider first, then mark delivered or refund, so the customer
-        is never sent data twice.
+        with the provider first, then mark delivered or refund. Orders marked
+        Processing are being checked and cannot be refunded until the provider
+        outcome is confirmed.
       </Note>
 
       <div className="row" style={{ marginBottom: 14, flexWrap: 'wrap' }}>

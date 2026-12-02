@@ -81,6 +81,7 @@ The API will be available at `http://localhost:3000/api/...`
 | `ADMIN_API_KEY` | For the admin API | Shared key that authorises `/api/admin/auto-buy` |
 | `PAYSTACK_SECRET_KEY` | For live wallet funding | Paystack secret key; production funding fails closed if absent |
 | `PAYSTACK_CALLBACK_URL` | For live wallet funding | Optional return URL after hosted checkout |
+| `MONNIFY_BASE_URL` | No | Monnify API base URL (`https://api.monnify.com/api/v1` for production; `https://sandbox.monnify.com/api/v1` for testing). The current backend does not yet process payments through Monnify. |
 | `DATA_PROVIDER_BASE_URL` | For live data delivery | HTTPS base URL for the supplier adapter in production |
 | `DATA_PROVIDER_API_KEY` | For live data delivery | Bearer key for the supplier adapter |
 

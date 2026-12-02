@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
+import { reverseReferralForPurchase } from '@/lib/referrals'
 
 /**
  * The order operations the admin panel can perform.
@@ -51,7 +52,12 @@ export async function markOrderDelivered(
  */
 export async function refundHeldOrder(
   transactionId: string
-): Promise<{ amount: number; customer: string; ref: string }> {
+): Promise<{
+  amount: number
+  customer: string
+  ref: string
+  referralReversed: number
+}> {
   const transaction = await prisma.transaction.findUnique({
     where: { id: transactionId },
     include: { user: { select: { fullName: true } } },
@@ -71,11 +77,12 @@ export async function refundHeldOrder(
       data: { status: 'Failed' },
     })
     if (update.count !== 1) return false
+    const referral = await reverseReferralForPurchase(tx, transaction.ref)
     await tx.user.update({
       where: { id: transaction.userId },
       data: { balance: { increment: amount } },
     })
-    return true
+    return { referralReversed: referral?.amount ?? 0 }
   })
   if (!refunded) {
     throw new OrderError('This order was already updated. Refresh and try again.')
@@ -87,8 +94,18 @@ export async function refundHeldOrder(
     customerId: transaction.userId,
     eventType: 'admin.order.refund',
     outcome: 'success',
-    metadata: { amount, transactionId, customer: transaction.user.fullName },
+    metadata: {
+      amount,
+      transactionId,
+      customer: transaction.user.fullName,
+      referralReversed: refunded.referralReversed,
+    },
   })
 
-  return { amount, customer: transaction.user.fullName, ref: transaction.ref }
+  return {
+    amount,
+    customer: transaction.user.fullName,
+    ref: transaction.ref,
+    referralReversed: refunded.referralReversed,
+  }
 }

@@ -45,6 +45,8 @@ export interface ProviderPurchaseInput extends BundleLookup {
 
 export interface ProviderPurchaseResult {
   success: boolean
+  /** Definitive provider outcome; unknown results must keep the debit reserved. */
+  outcome?: 'successful' | 'failed' | 'pending' | 'unknown'
   /** The provider's own reference for the delivery. */
   reference?: string
   error?: string
@@ -61,6 +63,7 @@ export interface ProviderDeliveryInput {
 
 export interface ProviderDeliveryResult {
   success: boolean
+  outcome?: 'successful' | 'failed' | 'pending' | 'unknown'
   error?: string
 }
 
@@ -129,18 +132,26 @@ export async function simulatePurchase(
   input: ProviderPurchaseInput
 ): Promise<ProviderPurchaseResult> {
   if (process.env.AUTO_BUY_SIMULATE_FAILURE === '1') {
-    return { success: false, error: 'Provider is temporarily unavailable.' }
+    return {
+      success: false,
+      outcome: 'failed',
+      error: 'Provider is temporarily unavailable.',
+    }
   }
 
   if (!/^0[789][01]\d{8}$/.test(input.phone)) {
-    return { success: false, error: 'Invalid recipient number.' }
+    return { success: false, outcome: 'failed', error: 'Invalid recipient number.' }
   }
 
   if (input.amount <= 0) {
-    return { success: false, error: 'Invalid bundle price.' }
+    return { success: false, outcome: 'failed', error: 'Invalid bundle price.' }
   }
 
-  return { success: true, reference: `PRV${input.clientRef.slice(-8)}` }
+  return {
+    success: true,
+    outcome: 'successful',
+    reference: `PRV${input.clientRef.slice(-8)}`,
+  }
 }
 
 /**
@@ -153,14 +164,18 @@ export async function simulateDelivery(
   input: ProviderDeliveryInput
 ): Promise<ProviderDeliveryResult> {
   if (process.env.AUTO_BUY_SIMULATE_FAILURE === '1') {
-    return { success: false, error: 'Provider delivery failed.' }
+    return {
+      success: false,
+      outcome: 'failed',
+      error: 'Provider delivery failed.',
+    }
   }
 
   if (!/^0[789][01]\d{8}$/.test(input.phone)) {
-    return { success: false, error: 'Invalid recipient number.' }
+    return { success: false, outcome: 'failed', error: 'Invalid recipient number.' }
   }
 
-  return { success: true }
+  return { success: true, outcome: 'successful' }
 }
 
 interface HttpProviderResponse {
@@ -173,6 +188,23 @@ interface HttpProviderResponse {
   error?: string
   status?: string
   data?: HttpProviderResponse
+}
+
+function providerOutcome(
+  success: boolean | undefined,
+  status: string | undefined
+): 'successful' | 'failed' | 'pending' | 'unknown' {
+  const normalized = status?.toLowerCase()
+  if (success === true || ['successful', 'success', 'delivered'].includes(normalized ?? '')) {
+    return 'successful'
+  }
+  if (['failed', 'failure', 'rejected', 'declined', 'cancelled'].includes(normalized ?? '')) {
+    return 'failed'
+  }
+  if (['pending', 'processing', 'queued', 'initiated'].includes(normalized ?? '')) {
+    return 'pending'
+  }
+  return 'unknown'
 }
 
 const DATA_PROVIDER_BASE_URL = (process.env.DATA_PROVIDER_BASE_URL ?? '').replace(
@@ -336,8 +368,10 @@ export async function purchaseWithProvider(
     const status = result.body.status.toLowerCase()
     success = status === 'successful' || status === 'success'
   }
+  const outcome = providerOutcome(success, result.body.status)
   return {
-    success: success === true,
+    success: outcome === 'successful',
+    outcome,
     reference: result.body.reference,
     error:
       success === true
@@ -363,8 +397,10 @@ export async function verifyDeliveryWithProvider(
       status === 'delivered' ||
       status === 'success'
   }
+  const outcome = providerOutcome(success, result.body.status)
   return {
-    success: success === true,
+    success: outcome === 'successful',
+    outcome,
     error:
       success === true
         ? undefined

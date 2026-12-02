@@ -17,6 +17,7 @@ import { POST as purchase } from '@/app/api/purchase/route'
 import { POST as reconcilePurchase } from '@/app/api/purchase/reconcile/route'
 import { authHeader, jsonRequest } from './helpers/request'
 import { createUser, freshDatabase } from './helpers/db'
+import { refundHeldOrder } from '@/lib/admin/orders'
 
 const BASE = 'http://localhost:3000'
 
@@ -297,8 +298,9 @@ describe('a repeated request is not charged twice', () => {
       provider: ambiguousProvider,
     })
     expect(pending.pending).toBe(true)
-    expect(pending.transaction.status).toBe('Pending')
+    expect(pending.transaction.status).toBe('Processing')
     expect(pending.newBalance).toBe(4700)
+    await expect(refundHeldOrder(pending.transaction.id)).rejects.toThrow()
 
     const confirmedProvider: DataProvider = {
       resolveBundle: async () => ({
@@ -326,6 +328,94 @@ describe('a repeated request is not charged twice', () => {
     expect(settled.transaction.status).toBe('Successful')
     expect(settled.newBalance).toBe(4700)
     expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
+  })
+
+  test('a definitive provider rejection marks failed and returns the reserved funds', async () => {
+    const user = await createUser({ balance: 5000, kycVerified: true })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const rejectedProvider: DataProvider = {
+      resolveBundle: async () => ({
+        price: 300,
+        available: true,
+        planId: plan!.id,
+        reason: null,
+      }),
+      purchase: async () => ({
+        success: false,
+        outcome: 'failed',
+        error: 'Provider rejected the order.',
+      }),
+    }
+
+    const result = await purchaseDataBundle({
+      userId: user.id,
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      planId: plan!.id,
+      phone: user.phone,
+      idempotencyKey: 'definitive-provider-failure',
+      provider: rejectedProvider,
+    })
+
+    expect(result.pending).toBe(false)
+    expect(result.transaction.status).toBe('Failed')
+    expect(result.newBalance).toBe(5000)
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(5000)
+  })
+
+  test('a refund cannot race a provider delivery in progress', async () => {
+    const user = await createUser({ balance: 5000, kycVerified: true })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    let startPurchase!: () => void
+    let finishPurchase!: () => void
+    const purchaseStarted = new Promise<void>((resolve) => {
+      startPurchase = resolve
+    })
+    const providerResponse = new Promise<void>((resolve) => {
+      finishPurchase = resolve
+    })
+    const provider: DataProvider = {
+      resolveBundle: async () => ({
+        price: 300,
+        available: true,
+        planId: plan!.id,
+        reason: null,
+      }),
+      purchase: async (input) => {
+        startPurchase()
+        await providerResponse
+        return { success: true, reference: `provider-${input.clientRef}` }
+      },
+      verifyDelivery: async () => ({ success: true }),
+    }
+
+    const pendingPurchase = purchaseDataBundle({
+      userId: user.id,
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      planId: plan!.id,
+      phone: user.phone,
+      idempotencyKey: 'refund-provider-race',
+      provider,
+    })
+    await purchaseStarted
+
+    const transaction = await prisma.transaction.findFirst({
+      where: { userId: user.id },
+    })
+    expect(transaction?.status).toBe('Processing')
+    await expect(refundHeldOrder(transaction!.id)).rejects.toThrow()
+
+    finishPurchase()
+    const result = await pendingPurchase
+    expect(result.transaction.status).toBe('Successful')
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
   })
 
   test('provider price mismatch is rejected before reserving funds', async () => {

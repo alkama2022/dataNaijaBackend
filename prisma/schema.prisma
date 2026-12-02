@@ -86,6 +86,7 @@ model ReferralReward {
   friendId       String
   amount         Int
   firstPurchase  Boolean
+  reversedAt     DateTime?
   createdAt      DateTime @default(now())
 
   transaction Transaction @relation(fields: [transactionRef], references: [ref], onDelete: Cascade)

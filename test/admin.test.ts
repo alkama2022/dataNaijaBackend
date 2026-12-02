@@ -30,6 +30,7 @@ import {
   OrderError,
 } from '@/lib/admin/orders'
 import { gatewayFee, PAYMENT_GATEWAYS } from '@/lib/admin/payment-gateways'
+import { creditReferralForPurchase } from '@/lib/referrals'
 import { createUser, freshDatabase } from './helpers/db'
 
 /** A provider that can take an order. */
@@ -425,6 +426,78 @@ describe('the order operations', () => {
     await expect(refundHeldOrder(transaction.id)).rejects.toThrow(OrderError)
     const afterSecond = await prisma.user.findUnique({ where: { id: user.id } })
     expect(afterSecond?.balance).toBe(400)
+  })
+
+  test('refund reverses the referral reward and restores first-purchase eligibility', async () => {
+    const referrer = await createUser({ phone: '08011111111' })
+    const buyer = await createUser({
+      phone: '08022222222',
+      referredBy: referrer.referralCode,
+    })
+    const transaction = await prisma.transaction.create({
+      data: {
+        userId: buyer.id,
+        title: 'Data Purchase',
+        subtitle: 'MTN 1GB',
+        amount: -300,
+        status: 'Pending',
+        phone: buyer.phone,
+        ref: 'DN-REFUND-REFERRAL',
+        typeKey: 'd',
+      },
+    })
+    await prisma.referral.create({
+      data: {
+        referrerId: referrer.id,
+        friendId: buyer.id,
+        friendName: buyer.fullName,
+        friendStatus: 'Active',
+        earned: 100,
+      },
+    })
+    await prisma.referralReward.create({
+      data: {
+        transactionRef: transaction.ref,
+        referrerId: referrer.id,
+        friendId: buyer.id,
+        amount: 100,
+        firstPurchase: true,
+      },
+    })
+    await prisma.user.update({
+      where: { id: referrer.id },
+      data: { referralBonus: 100 },
+    })
+
+    await refundHeldOrder(transaction.id)
+
+    expect((await prisma.user.findUnique({ where: { id: referrer.id } }))?.referralBonus).toBe(0)
+    expect((await prisma.referral.findFirst({ where: { friendId: buyer.id } })).earned).toBe(0)
+    expect(
+      (await prisma.referralReward.findUnique({ where: { transactionRef: transaction.ref } }))
+        ?.reversedAt
+    ).not.toBeNull()
+
+    const nextTransaction = await prisma.transaction.create({
+      data: {
+        userId: buyer.id,
+        title: 'Data Purchase',
+        subtitle: 'MTN 1GB',
+        amount: -300,
+        status: 'Successful',
+        phone: buyer.phone,
+        ref: 'DN-REFUND-REFERRAL-NEXT',
+        typeKey: 'd',
+      },
+    })
+    const reward = await creditReferralForPurchase({
+      buyerId: buyer.id,
+      transactionRef: nextTransaction.ref,
+      amount: 300,
+      cost: 200,
+    })
+    expect(reward.firstPurchase).toBe(true)
+    expect(reward.amount).toBe(100)
   })
 
   test('refuses to refund an order that was already delivered', async () => {

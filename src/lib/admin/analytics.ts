@@ -202,7 +202,7 @@ export async function getOverview(now = new Date()): Promise<OverviewData> {
 
   const [providersHeld, lowProviders, thinMargins] = await Promise.all([
     prisma.transaction.count({
-      where: { typeKey: 'd', status: 'Pending' },
+      where: { typeKey: 'd', status: { in: ['Pending', 'Processing'] } },
     }),
     countLowProviders(),
     countThinMargins(),
@@ -593,13 +593,16 @@ export async function getOrderRows(
   const statusMap: Record<string, { label: string; className: string }> = {
     Successful: { label: 'Delivered', className: 'pill p-s' },
     Pending: { label: 'Needs review', className: 'pill p-p' },
+    Processing: { label: 'Processing', className: 'pill p-p' },
     Failed: { label: 'Failed, refunded', className: 'pill p-f' },
   }
 
   return transactions
     .filter((transaction) => {
       if (filter === 'All') return true
-      if (filter === 'Needs review') return transaction.status === 'Pending'
+      if (filter === 'Needs review') {
+        return transaction.status === 'Pending' || transaction.status === 'Processing'
+      }
       if (filter === 'Failed') return transaction.status === 'Failed'
       if (filter === 'Delivered') return transaction.status === 'Successful'
       return true

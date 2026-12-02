@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { Prisma } from '@prisma/client'
 import {
   getSettings,
   settingFlag,
@@ -102,7 +103,15 @@ export async function creditReferralForPurchase(input: {
     const existing = await tx.referral.findFirst({
       where: { referrerId: referrer.id, friendId: input.buyerId },
     })
-    const firstPurchase = !existing
+    const firstReward = await tx.referralReward.findFirst({
+      where: {
+        referrerId: referrer.id,
+        friendId: input.buyerId,
+        firstPurchase: true,
+        reversedAt: null,
+      },
+    })
+    const firstPurchase = !firstReward
     const profit = Math.max(0, input.amount - (input.cost ?? 0))
     const reward = firstPurchase
       ? Math.max(0, settingNumber(settings, 'referral.firstBonus'))
@@ -115,7 +124,11 @@ export async function creditReferralForPurchase(input: {
     monthStart.setDate(1)
     monthStart.setHours(0, 0, 0, 0)
     const monthEarnings = await tx.referralReward.aggregate({
-      where: { referrerId: referrer.id, createdAt: { gte: monthStart } },
+      where: {
+        referrerId: referrer.id,
+        reversedAt: null,
+        createdAt: { gte: monthStart },
+      },
       _sum: { amount: true },
     })
     const paidThisMonth = monthEarnings._sum?.amount ?? 0
@@ -132,7 +145,12 @@ export async function creditReferralForPurchase(input: {
       },
     })
 
-    if (firstPurchase) {
+    if (existing) {
+      await tx.referral.update({
+        where: { id: existing.id },
+        data: { earned: { increment: payout }, friendStatus: 'Active' },
+      })
+    } else {
       await tx.referral.create({
         data: {
           referrerId: referrer.id,
@@ -141,11 +159,6 @@ export async function creditReferralForPurchase(input: {
           friendStatus: 'Active',
           earned: payout,
         },
-      })
-    } else if (existing && payout > 0) {
-      await tx.referral.update({
-        where: { id: existing.id },
-        data: { earned: { increment: payout }, friendStatus: 'Active' },
       })
     }
 
@@ -182,4 +195,55 @@ export async function creditReferralForPurchase(input: {
   }
 
   return result
+}
+
+/** Reverses any referral reward attached to a purchase in the refund transaction. */
+export async function reverseReferralForPurchase(
+  tx: Prisma.TransactionClient,
+  transactionRef: string
+): Promise<{ amount: number; referrerId: string; friendId: string } | null> {
+  const reward = await tx.referralReward.findUnique({
+    where: { transactionRef },
+  })
+  if (!reward || reward.reversedAt) return null
+
+  const reversedAt = new Date()
+  const update = await tx.referralReward.updateMany({
+    where: { id: reward.id, reversedAt: null },
+    data: { reversedAt },
+  })
+  if (update.count !== 1) return null
+
+  if (reward.amount > 0) {
+    await tx.user.update({
+      where: { id: reward.referrerId },
+      data: { referralBonus: { decrement: reward.amount } },
+    })
+
+    const referral = await tx.referral.findFirst({
+      where: { referrerId: reward.referrerId, friendId: reward.friendId },
+    })
+    if (referral) {
+      const remainingRewards = await tx.referralReward.count({
+        where: {
+          referrerId: reward.referrerId,
+          friendId: reward.friendId,
+          reversedAt: null,
+        },
+      })
+      await tx.referral.update({
+        where: { id: referral.id },
+        data: {
+          earned: { decrement: reward.amount },
+          ...(remainingRewards === 0 ? { friendStatus: 'Pending' } : {}),
+        },
+      })
+    }
+  }
+
+  return {
+    amount: reward.amount,
+    referrerId: reward.referrerId,
+    friendId: reward.friendId,
+  }
 }

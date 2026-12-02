@@ -69,8 +69,16 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       actorId: userId,
       customerId: userId,
       transactionRef: result.transaction.ref,
-      eventType: result.pending ? 'purchase.pending' : 'purchase.success',
-      outcome: result.pending ? 'skipped' : 'success',
+      eventType: result.pending
+        ? 'purchase.pending'
+        : result.transaction.status === 'Successful'
+          ? 'purchase.success'
+          : 'purchase.failed',
+      outcome: result.pending
+        ? 'skipped'
+        : result.transaction.status === 'Successful'
+          ? 'success'
+          : 'failure',
       metadata: {
         network,
         planId,
@@ -82,7 +90,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
 
     // The payout ledger makes this safe on retries, so a failed reward write
     // can be completed by the next request without paying twice.
-    if (!result.pending) {
+    if (result.transaction.status === 'Successful') {
       await creditReferralForPurchase({
         buyerId: userId,
         transactionRef: result.transaction.ref,
@@ -92,14 +100,16 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({
-      success: true,
+      success: result.transaction.status === 'Successful',
       transaction: result.transaction,
       newBalance: result.newBalance,
       replayed: result.replayed,
       pending: result.pending,
       ...(result.pending
         ? { message: 'Your order is being verified. The funds remain reserved.' }
-        : {}),
+        : result.transaction.status === 'Failed'
+          ? { message: 'The provider rejected the purchase. Your reserved funds were returned.' }
+          : {}),
     }, { status: result.pending ? 202 : 200 })
   } catch (error) {
     if (error instanceof PurchaseError) {
