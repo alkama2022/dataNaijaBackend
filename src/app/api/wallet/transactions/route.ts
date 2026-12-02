@@ -22,6 +22,15 @@ export const GET = withLogging(async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const statusFilter = searchParams.get('status') || 'All'
     const query = searchParams.get('q') || ''
+    const typeFilter = searchParams.get('type') || 'All'
+    const dateFrom = searchParams.get('dateFrom')
+    const dateTo = searchParams.get('dateTo')
+    const parsedDateFrom = dateFrom ? new Date(dateFrom) : null
+    const parsedDateTo = dateTo ? new Date(dateTo) : null
+    const validDateFrom =
+      parsedDateFrom && !Number.isNaN(parsedDateFrom.getTime()) ? parsedDateFrom : null
+    const validDateTo =
+      parsedDateTo && !Number.isNaN(parsedDateTo.getTime()) ? parsedDateTo : null
     const skip = Math.max(0, parseInt(searchParams.get('skip') || '0', 10) || 0)
     const take = Math.min(100, Math.max(1, parseInt(searchParams.get('take') || '20', 10) || 20))
 
@@ -29,11 +38,22 @@ export const GET = withLogging(async function GET(request: NextRequest) {
       where: {
         userId,
         ...(statusFilter !== 'All' ? { status: statusFilter } : {}),
+        ...(typeFilter !== 'All' ? { typeKey: typeFilter } : {}),
+        ...((validDateFrom || validDateTo)
+          ? {
+              date: {
+                ...(validDateFrom ? { gte: validDateFrom } : {}),
+                ...(validDateTo ? { lte: validDateTo } : {}),
+              },
+            }
+          : {}),
         ...(query
           ? {
               OR: [
                 { title: { contains: query, mode: 'insensitive' } },
                 { subtitle: { contains: query, mode: 'insensitive' } },
+                { ref: { contains: query, mode: 'insensitive' } },
+                { phone: { contains: query, mode: 'insensitive' } },
               ],
             }
           : {}),

@@ -1,6 +1,7 @@
 # DataNaija Backend
 
-Next.js + TypeScript backend for the DataNaija Flutter mobile app.
+Next.js + TypeScript backend for the DataNaija Flutter mobile app and the
+Naija Data Admin dashboard.
 
 This backend replaces the local `MockData` / `AppRepository` simulation in the
 Flutter app with real API endpoints. The Flutter frontend does **not** change —
@@ -141,6 +142,23 @@ into `src/app/admin/admin.css`.
 password. Only accounts with `isAdmin` get in, and a suspended admin is
 locked out. Customer/mobile-app sign-in remains phone and password. The admin
 session is stored in an `httpOnly` cookie.
+
+### Installing the admin dashboard
+
+The admin dashboard is an installable PWA. Its `/admin` start URL continues to
+use the existing admin authentication guard; installing the app does not grant
+access. No service worker or offline cache is configured, so private dashboard
+or API data is not cached for offline use.
+
+- **Android:** deploy to HTTPS, open the admin site in Chrome, sign in if
+  prompted, then choose **Install app** (or **Add to Home screen**) from the
+  browser menu.
+- **Desktop Chromium:** open the HTTPS site and use the install icon in the
+  address bar or **Install Naija Data Admin** from the browser menu.
+- **Test:** in Chrome DevTools, open **Application → Manifest** and confirm
+  the name, standalone display mode, `/admin` start URL, and 192px/512px icons.
+  `localhost` can be used for local testing; production installation requires
+  HTTPS.
 
 **Creating an admin:** Admin usernames are case-insensitive. After configuring
 the database and applying the schema, use the interactive command:
