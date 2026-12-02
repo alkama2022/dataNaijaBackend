@@ -1,0 +1,41 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { authenticateRequest } from '@/lib/auth-middleware'
+import { logger } from '@/lib/logger'
+import { withLogging } from '@/lib/api-logger'
+
+export const dynamic = 'force-dynamic'
+
+export const GET = withLogging(async function GET(request: NextRequest) {
+  try {
+    const auth = await authenticateRequest(request)
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: auth.userId },
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        balance: true,
+        kycVerified: true,
+        fingerprintEnabled: true,
+        balanceHidden: true,
+        referralBonus: true,
+        role: true,
+        isSuspended: true,
+      },
+    })
+    if (!user) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 })
+    }
+
+    return NextResponse.json({ user })
+  } catch (error) {
+    logger.error({ requestId: 'unknown', event: 'auth.me.error', error })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+})

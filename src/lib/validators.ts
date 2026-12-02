@@ -13,7 +13,12 @@ export const signinSchema = z.object({
   phone: z.string().trim().min(1).optional(),
   password: z.string().min(6, 'Password must be at least 6 characters'),
 }).refine(
-  (value) => Boolean(value.identifier || value.phone),
+  (value) => {
+    const identifier = (value.identifier ?? value.phone ?? '').trim()
+    return identifier.includes('@')
+      ? z.string().email().safeParse(identifier).success
+      : phoneSchema.safeParse(identifier).success
+  },
   { message: 'Phone or email is required', path: ['identifier'] }
 )
 

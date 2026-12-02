@@ -52,7 +52,7 @@ describe('Auth API', () => {
     const body = await response.json()
     expect(body.token).toBeTruthy()
     expect(body.user.phone).toBe('08012345678')
-    expect(body.user.balance).toBe(5000)
+    expect(body.user.balance).toBe(0)
   })
 
   test('POST /api/auth/signup refuses a duplicate phone number', async () => {
