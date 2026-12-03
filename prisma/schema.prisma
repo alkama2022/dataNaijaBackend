@@ -45,6 +45,7 @@ model User {
   autoBuyExecutions  AutoBuyExecution[]
   transactionReports TransactionReport[]
   passwordResets     PasswordReset[]
+  priceQuotes        PriceQuote[]
 }
 
 model Transaction {
@@ -79,19 +80,21 @@ model Transaction {
   provider        Provider?        @relation(fields: [providerId], references: [id], onDelete: SetNull)
   plan            DataPlan?        @relation(fields: [planId], references: [id], onDelete: SetNull)
 
-  reports        TransactionReport[]
-  referralReward ReferralReward?
+  reports          TransactionReport[]
+  referralReward   ReferralReward?
+  pricingSnapshot  TransactionPricingSnapshot?
+  financialEntries FinancialLedgerEntry[]
 }
 
 model ReferralReward {
-  id             String   @id @default(uuid())
-  transactionRef String   @unique
+  id             String    @id @default(uuid())
+  transactionRef String    @unique
   referrerId     String
   friendId       String
   amount         Int
   firstPurchase  Boolean
   reversedAt     DateTime?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
 
   transaction Transaction @relation(fields: [transactionRef], references: [ref], onDelete: Cascade)
 
@@ -141,13 +144,14 @@ model TransactionReport {
 }
 
 model Network {
-  id           String     @id @default(uuid())
+  id           String        @id @default(uuid())
   name         String // MTN, Airtel, Glo, 9mobile
   abbreviation String // MTN, Ai, glo, 9m
   bgColor      String
   fgColor      String
-  isActive     Boolean    @default(true)
+  isActive     Boolean       @default(true)
   plans        DataPlan[]
+  pricingRules PricingRule[]
 }
 
 model DataPlan {
@@ -160,9 +164,12 @@ model DataPlan {
   isHot     Boolean @default(false)
   isActive  Boolean @default(true)
 
-  network      Network            @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  network      Network                @relation(fields: [networkId], references: [id], onDelete: Cascade)
   costs        ProviderPlanCost[]
   transactions Transaction[]
+  pricingRules PricingRule[]
+  priceQuotes  PriceQuote[]
+  priceHistory ProviderPriceHistory[]
 }
 
 // ── Admin panel ──────────────────────────────────────────────────
@@ -173,35 +180,206 @@ model DataPlan {
 // order.
 
 model Provider {
-  id            String    @id @default(uuid())
-  name          String    @unique
-  isActive      Boolean   @default(true) // switched on by the admin
-  isDown        Boolean   @default(false) // an outage — orders skip it
+  id                         String    @id @default(uuid())
+  name                       String    @unique
+  adapterKey                 String?
+  isActive                   Boolean   @default(true) // switched on by the admin
+  isDown                     Boolean   @default(false) // an outage — orders skip it
   // The provider's own wallet, in Naira. Orders are skipped when it is low.
-  walletBalance Int       @default(0)
+  walletBalance              Int       @default(0)
   // Uptime reported by the health checks, 0-100.
-  uptimePercent Float     @default(99)
-  lastFailureAt DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  uptimePercent              Float     @default(99)
+  lastFailureAt              DateTime?
+  maxPriceAgeMinutes         Int       @default(15)
+  pricingSyncIntervalMinutes Int       @default(5)
+  priceSyncCursor            Int       @default(0)
+  pricingSyncStatus          String    @default("Unavailable")
+  pricingSyncedAt            DateTime?
+  lastPricingError           String?
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
 
   costs        ProviderPlanCost[]
   transactions Transaction[]
+  priceHistory ProviderPriceHistory[]
+  priceQuotes  PriceQuote[]
+  syncLogs     ProviderSyncLog[]
 }
 
 // What one provider charges for one plan. A plan with no cost row cannot
 // be sold by that provider.
 model ProviderPlanCost {
-  id         String @id @default(uuid())
-  providerId String
-  planId     String
-  cost       Int // in Naira
+  id             String    @id @default(uuid())
+  providerId     String
+  planId         String
+  cost           Int // in Naira
+  fee            Int       @default(0)
+  currency       String    @default("NGN")
+  source         String    @default("manual") // 'live' | 'manual'
+  availability   String    @default("unknown") // 'available' | 'unavailable' | 'unknown'
+  lastVerifiedAt DateTime?
+  lastSyncError  String?
+  lastResponseMs Int?
+  updatedAt      DateTime  @updatedAt
 
-  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  plan     DataPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  provider Provider               @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  plan     DataPlan               @relation(fields: [planId], references: [id], onDelete: Cascade)
+  history  ProviderPriceHistory[]
 
   @@unique([providerId, planId])
   @@index([planId])
+}
+
+model ProviderPriceHistory {
+  id           String   @id @default(uuid())
+  providerId   String
+  planId       String
+  cost         Int?
+  fee          Int?
+  currency     String   @default("NGN")
+  availability String // 'available' | 'unavailable' | 'unknown'
+  source       String // 'live' | 'manual'
+  responseMs   Int?
+  error        String?
+  sampledAt    DateTime @default(now())
+
+  provider           Provider          @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  plan               DataPlan          @relation(fields: [planId], references: [id], onDelete: Cascade)
+  ProviderPlanCost   ProviderPlanCost? @relation(fields: [providerPlanCostId], references: [id])
+  providerPlanCostId String?
+
+  @@index([providerId, planId, sampledAt])
+  @@index([planId, sampledAt])
+}
+
+model ProviderSyncLog {
+  id              String    @id @default(uuid())
+  providerId      String
+  status          String // 'Successful' | 'Partial' | 'Failed' | 'Skipped'
+  startedAt       DateTime  @default(now())
+  completedAt     DateTime?
+  requestedCount  Int       @default(0)
+  successfulCount Int       @default(0)
+  failedCount     Int       @default(0)
+  durationMs      Int?
+  error           String?
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, startedAt])
+}
+
+model ProviderSyncLock {
+  key       String   @id
+  token     String
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+}
+
+model PricingRule {
+  id                  String   @id @default(uuid())
+  scope               String // 'GLOBAL' | 'NETWORK' | 'PLAN'
+  scopeKey            String   @unique // 'global' | 'network:<id>' | 'plan:<id>'
+  networkId           String?
+  planId              String?
+  fixedProfit         Int?
+  percentageBps       Int?
+  minimumProfit       Int?
+  transactionFee      Int?
+  maximumSellingPrice Int?
+  isActive            Boolean  @default(true)
+  createdById         String?
+  updatedById         String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  network Network?     @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  plan    DataPlan?    @relation(fields: [planId], references: [id], onDelete: Cascade)
+  quotes  PriceQuote[]
+
+  @@index([scope, isActive])
+  @@index([networkId])
+  @@index([planId])
+}
+
+model PriceQuote {
+  id                 String   @id @default(uuid())
+  userId             String
+  planId             String
+  providerId         String
+  pricingRuleId      String
+  providerCost       Int
+  providerFee        Int
+  transactionFee     Int
+  configuredProfit   Int
+  profitType         String
+  percentageBps      Int?
+  minimumProfit      Int
+  sellingPrice       Int
+  providerVerifiedAt DateTime
+  quotedAt           DateTime @default(now())
+  expiresAt          DateTime
+  status             String   @default("Quoted") // 'Quoted' | 'Consumed' | 'Expired' | 'Repriced'
+  transactionId      String?  @unique
+  createdAt          DateTime @default(now())
+
+  user        User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan        DataPlan                    @relation(fields: [planId], references: [id], onDelete: Restrict)
+  provider    Provider                    @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  pricingRule PricingRule                 @relation(fields: [pricingRuleId], references: [id], onDelete: Restrict)
+  snapshot    TransactionPricingSnapshot?
+
+  @@index([userId, status, expiresAt])
+  @@index([planId, expiresAt])
+}
+
+model TransactionPricingSnapshot {
+  id                      String    @id @default(uuid())
+  transactionId           String    @unique
+  quoteId                 String?   @unique
+  planId                  String
+  providerId              String
+  pricingRuleId           String
+  providerCost            Int
+  providerFee             Int
+  transactionFee          Int
+  configuredProfit        Int
+  profitType              String
+  percentageBps           Int?
+  minimumProfit           Int
+  sellingPrice            Int
+  expectedGrossProfit     Int
+  expectedNetContribution Int
+  providerVerifiedAt      DateTime
+  actualProviderCost      Int?
+  actualTransactionFees   Int?
+  realizedGrossProfit     Int?
+  realizedNetContribution Int?
+  reconciledAt            DateTime?
+  createdAt               DateTime  @default(now())
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  quote       PriceQuote? @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+
+  @@index([providerId, createdAt])
+  @@index([planId, createdAt])
+  @@index([reconciledAt])
+}
+
+model FinancialLedgerEntry {
+  id            String   @id @default(uuid())
+  transactionId String
+  category      String // 'customer_revenue' | 'provider_cost' | 'transaction_fee' | 'refund' | 'reversal'
+  amount        Int // signed amount in whole NGN
+  reference     String
+  createdAt     DateTime @default(now())
+  metadata      Json?
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@unique([reference, category])
+  @@index([transactionId, createdAt])
+  @@index([category, createdAt])
 }
 
 // Key/value settings the admin panel can change (referral commission,
@@ -339,7 +517,6 @@ model PasswordReset {
 }
 
 model AuditLog {
-
   id             String   @id @default(uuid())
   eventId        String   @unique @default(uuid())
   createdAt      DateTime @default(now())

@@ -6,7 +6,7 @@ import { consume } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 import { writeAuditLog } from '@/lib/audit'
-import { isSmsProviderConfigured, otpMessage, sendSms } from '@/lib/sms'
+import { otpMessage, sendSms } from '@/lib/sms'
 
 export const dynamic = 'force-dynamic'
 

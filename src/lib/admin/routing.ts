@@ -4,8 +4,8 @@
  * When an order comes in we have to pick the provider that takes it.
  * The rules come straight from the design mockup:
  *
- *  - a provider that is switched off, is down, or cannot afford the order
- *    is skipped;
+ *  - a provider that is switched off or down is skipped; when a provider
+ *    balance is known, providers that cannot afford an order are skipped;
  *  - in "smart" mode every eligible provider gets a score between 0 and 1
  *    from price, reliability, fault rate and availability, and the
  *    highest score wins;
@@ -24,7 +24,7 @@ export interface ProviderCandidate {
   isActive: boolean
   isDown: boolean
   /** The provider's own wallet balance, in Naira. */
-  walletBalance: number
+  walletBalance: number | null
   /** Delivery success rate over the last 7 days, 0-100. */
   reliability: number
   /** Error rate over the last 24 hours, 0-100. */
@@ -69,7 +69,8 @@ export function rankProviders(
       candidate.cost !== null &&
       candidate.isActive &&
       !candidate.isDown &&
-      candidate.walletBalance >= candidate.cost
+      (candidate.walletBalance === null ||
+        candidate.walletBalance >= candidate.cost)
   )
   if (eligible.length === 0) return []
 

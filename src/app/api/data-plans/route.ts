@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
+import { getPublicDataPrices } from '@/lib/pricing'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,19 +16,18 @@ export const GET = withLogging(async function GET(request: NextRequest) {
     const network = searchParams.get('network')
     const type = searchParams.get('type')
 
-    const plans = await prisma.dataPlan.findMany({
-      where: {
-        isActive: true,
-        ...(network ? { network: { name: network } } : {}),
-        ...(type ? { type } : {}),
-      },
-      include: {
-        network: {
-          select: { name: true, abbreviation: true, bgColor: true, fgColor: true },
-        },
-      },
-      orderBy: { price: 'asc' },
-    })
+    const allPlans = await getPublicDataPrices()
+    const plans = allPlans
+      .filter(
+        (plan) =>
+          (!network || plan.network.name === network) &&
+          (!type || plan.type === type)
+      )
+      .sort((left, right) => {
+        if (left.price === null) return right.price === null ? 0 : 1
+        if (right.price === null) return -1
+        return left.price - right.price
+      })
 
     return NextResponse.json(plans)
   } catch (error) {

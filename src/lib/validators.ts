@@ -40,9 +40,8 @@ export const kycSchema = z.object({
 /**
  * A data purchase.
  *
- * `price` is what the client displayed. The server never charges it — the
- * bundle is looked up in the catalogue and the catalogue price is used.
- * It is still accepted so the client can send its usual payload.
+ * The amount is derived from a customer-owned price quote. The client never
+ * supplies a charge amount.
  */
 export const purchaseSchema = z.object({
   network: z.string().min(1),
@@ -50,9 +49,13 @@ export const purchaseSchema = z.object({
   // The bundle family, e.g. `SME`. Two families sell the same size, so the
   // client sends it to make the bundle unambiguous.
   dataType: z.string().min(1).optional(),
-  price: z.number().int().positive('Price must be positive').optional(),
   planId: z.string().min(1).optional(),
+  quoteId: z.string().uuid(),
   phone: phoneSchema,
+})
+
+export const priceQuoteSchema = z.object({
+  planId: z.string().min(1),
 })
 
 export const fundSchema = z.object({

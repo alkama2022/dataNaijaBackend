@@ -182,6 +182,9 @@ interface HttpProviderResponse {
   success?: boolean
   available?: boolean
   price?: number
+  cost?: number
+  fee?: number
+  currency?: string
   planId?: string | null
   reason?: string | null
   reference?: string
@@ -238,14 +241,19 @@ export function isDataProviderConfigured(): boolean {
 async function providerRequest(
   path: string,
   body: object
-): Promise<{ ok: true; body: HttpProviderResponse } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; body: HttpProviderResponse; responseMs: number }
+  | { ok: false; error: string; responseMs: number | null }
+> {
   if (!providerConfigured()) {
     return {
       ok: false,
       error: 'Data provider is not configured.',
+      responseMs: null,
     }
   }
 
+  const startedAt = Date.now()
   const controller = new AbortController()
   const timeout = setTimeout(
     () => controller.abort(),
@@ -274,12 +282,17 @@ async function providerRequest(
       return {
         ok: false,
         error: payload?.error ?? payload?.reason ?? 'Data provider request failed.',
+        responseMs: Date.now() - startedAt,
       }
     }
     if (!payload) {
-      return { ok: false, error: 'Data provider returned an invalid response.' }
+      return {
+        ok: false,
+        error: 'Data provider returned an invalid response.',
+        responseMs: Date.now() - startedAt,
+      }
     }
-    return { ok: true, body: payload }
+    return { ok: true, body: payload, responseMs: Date.now() - startedAt }
   } catch (error) {
     logger.error({
       event: 'auto-buy.provider.request_failed',
@@ -292,9 +305,86 @@ async function providerRequest(
         error instanceof Error && error.name === 'AbortError'
           ? 'Data provider request timed out.'
           : 'Data provider is temporarily unavailable.',
+      responseMs: Date.now() - startedAt,
     }
   } finally {
     clearTimeout(timeout)
+  }
+}
+
+export interface LiveProviderPrice {
+  available: boolean
+  providerCost: number | null
+  fee: number | null
+  currency: 'NGN'
+  planId: string
+  verifiedAt: Date
+  responseMs: number | null
+  error: string | null
+}
+
+/**
+ * Reads a normalized live cost from the configured supplier.
+ *
+ * The upstream response must explicitly return integer NGN `cost` and `fee`,
+ * availability, and the same plan id. The legacy `price` field is
+ * intentionally not accepted because its business meaning is ambiguous.
+ */
+export async function fetchLiveProviderPrice(
+  input: BundleLookup
+): Promise<LiveProviderPrice> {
+  const result = await providerRequest(
+    process.env.DATA_PROVIDER_RESOLVE_PATH ?? '/resolve-bundle',
+    input
+  )
+  const verifiedAt = new Date()
+  if (!result.ok) {
+    return {
+      available: false,
+      providerCost: null,
+      fee: null,
+      currency: 'NGN',
+      planId: input.planId ?? '',
+      verifiedAt,
+      responseMs: result.responseMs,
+      error: result.error,
+    }
+  }
+
+  const { cost, fee, currency, planId, available, success } = result.body
+  const validCost = Number.isSafeInteger(cost) && (cost as number) > 0
+  const validFee = Number.isSafeInteger(fee) && (fee as number) >= 0
+  const validPlan = typeof planId === 'string' && planId === input.planId
+  const validCurrency = currency === 'NGN'
+  if (
+    success !== true ||
+    available !== true ||
+    !validCost ||
+    !validFee ||
+    !validPlan ||
+    !validCurrency
+  ) {
+    return {
+      available: false,
+      providerCost: null,
+      fee: null,
+      currency: 'NGN',
+      planId: input.planId ?? '',
+      verifiedAt,
+      responseMs: result.responseMs,
+      error: 'Supplier quote did not match the required verified pricing contract.',
+    }
+  }
+
+  return {
+    available: true,
+    providerCost: cost as number,
+    fee: fee as number,
+    currency: 'NGN',
+    planId: input.planId ?? '',
+    verifiedAt,
+    responseMs: result.responseMs,
+    error: null,
   }
 }
 
