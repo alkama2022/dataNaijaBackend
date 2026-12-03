@@ -1,0 +1,34 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Wallet system completion: user-scoped deposit history, a merged ledger view, an explicit Refunded transaction status, and backend-served funding accounts. The verified-credit path already exists (Paystack initialize + /wallet/fund/verify + signed webhook -> creditWalletAfterSuccessfulPayment, idempotent). What is missing: deposits are not listable, refunds surface as 'Failed', and the Flutter funding screen shows hardcoded 'Chinedu Okafor / [BANK NAME] / 0123456789' plus a dead 'Record a ₦2,000 transfer as pending' link.",
+  "status": "pending",
+  "steps": [
+    "Additive migration: add 'fee Int @default(0)', 'paymentMethod String?', 'refundedAt DateTime?' to Transaction. Run 'npx prisma migrate dev --name wallet_refunds'. Do not change existing column values.",
+    "Introduce the Refunded status: update src/lib/purchases.ts refundDefinitivelyFailedPurchase and src/lib/admin/orders.ts refundHeldOrder to set status 'Refunded' + refundedAt (replacing 'Failed' as the post-refund state; provider-rejected purchases that are refunded now read Refunded). Update every status filter/label to accept 'Refunded' (backend where-clauses default to 'All' anyway; Flutter transactions_screen and backend tests updated).",
+    "Record paymentMethod and fee on transactions: wallet funding credits (src/lib/payments.ts creditWalletAfterSuccessfulPayment) set paymentMethod 'Paystack' + fee 0; data purchases set paymentMethod 'Wallet'. Backfill is NOT required (nullable).",
+    "Create GET src/app/api/wallet/deposits/route.ts: user-scoped WalletPayment list (reference, amount, status Pending/Credited/Failed, createdAt, completedAt), paginated ?skip&take, newest first.",
+    "Create GET src/app/api/wallet/ledger/route.ts: merged, user-scoped, paginated ledger of Transaction rows plus the user's WalletPayment intents, each {kind:'debit'|'credit'|'deposit-intent', ref, amount, status, date}; also return runningBalance = current User.balance and a computed check: sum of credited deposits + referral credits equals credits minus debits is NOT required to balance against balance because bonus flows exist — instead return balance and ledger and a 'balancesReconcile' boolean computed as (initialBalance 0 + sum(all Successful/Refunded-credited Transaction.amounts)) === User.balance, tolerating historical rows: if the check is false, return balancesReconcile:false with a note (the admin panel surfaces it); do not block the customer.",
+    "Create GET src/app/api/wallet/funding-accounts/route.ts: reads Setting key 'fundingAccounts' (JSON array of {provider, accountName, accountNumber}); returns [] when unset. Add the key with an empty JSON array in prisma/seed.mjs (operator fills real values via admin Settings later).",
+    "Add admin settings exposure: extend src/lib/admin/settings.ts so the admin panel can edit 'fundingAccounts', 'supportContact', 'supportEmail' (Setting rows, already a key/value model used by the panel).",
+    "Flutter: fund_wallet_screen.dart — remove MockData.defaultAccountNumber/'Chinedu Okafor · [BANK NAME]'/the 'Record a ₦2,000 transfer as pending' link; fetch funding accounts from the new endpoint; when empty show 'Card and USSD funding available' state; keep Paystack hosted-checkout flow as-is.",
+    "Flutter: wallet_screen.dart — add a Deposits tab/section using getDeposits() (new ApiService method), a Ledger view using getLedger(), refund status chips include 'Refunded'; virtual_account_card.dart/home_screen.dart render funding accounts from the API with a proper empty state (do not fabricate accounts).",
+    "ApiService: add getDeposits(), getLedger(), getFundingAccounts(); extend getTransactions status filter values with 'Refunded'.",
+    "Backend tests: extend test/payment_flows.test.ts (or new test/wallet_history.test.ts) — deposits scoped per user, ledger user-scoping, refund sets Refunded+refundedAt, idempotent webhook/verify double-credit prevention (already covered, keep passing), funding-accounts returns [] when unset.",
+    "Flutter tests: update test/widget/wallet_transactions_test.dart for the new deposits/ledger UI and empty states."
+  ],
+  "acceptance_criteria": [
+    "npm test passes: deposits and ledger are user-scoped (A cannot list B's), refund marks status 'Refunded' with refundedAt",
+    "No hardcoded customer name, bank placeholder, or demo account number remains in fund_wallet_screen.dart / wallet_screen.dart / home_screen.dart",
+    "Wallet funding still only credits through the signed webhook or verify endpoint (existing payment_flows tests pass unchanged)",
+    "flutter analyze and flutter test pass with the new deposit/ledger views"
+  ],
+  "verification": [
+    "cd datanaija-backend; npm test",
+    "cd datanaija-backend; npm run build",
+    "cd data_naija_app; flutter analyze",
+    "cd data_naija_app; flutter test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

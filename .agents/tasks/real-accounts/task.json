@@ -1,0 +1,14 @@
+{
+  "task_id": "task-real-accounts",
+  "task_description": "Transform the Naija Data VTU platform from partially demo/simulated into a genuine multi-user VTU and digital payment platform: real accounts with PIN/password security, verified wallet deposits, real service purchases for all service screens, professional graphical receipts, transaction reporting with admin resolution, real transaction history, admin dashboard integration, and security/E2E verification.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004",
+    "FEAT-005",
+    "FEAT-006"
+  ],
+  "blocked_reason": null
+}

@@ -1,0 +1,36 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Account security completion: transaction PIN, authenticated password change, OTP-based password reset, and profile updates, extending the existing JWT (jose) + bcrypt auth. Today only signup/signin/logout/me exist (src/app/api/auth/*); there is no PIN, no reset, and no profile update endpoint. The Flutter profile/security screens have no backend behind them.",
+  "status": "pending",
+  "steps": [
+    "Backup the database before the first migration: run pg_dump if available; otherwise run 'npx prisma db execute --stdin' with 'CREATE TABLE IF NOT EXISTS \"BackupUser_20260101\" AS SELECT * FROM \"User\";' style copies for User, Transaction, WalletPayment, TransactionReport. Record the method used.",
+    "Additive Prisma migration: add 'pinHash String?' to User; add new model PasswordReset { id, userId, otpHash, expiresAt, usedAt, createdAt, relation to User }. Run 'npx prisma migrate dev --name account_security' from datanaija-backend. Never drop or alter existing columns/rows.",
+    "Create src/lib/sms.ts: sends an OTP SMS via a provider seam using env SMS_PROVIDER_BASE_URL / SMS_PROVIDER_API_KEY (POST {to, message}); returns {sent:false} with a clear error when unconfigured in production; in non-production the caller may return the OTP in the response for testing. Add the keys (empty) to .env.example only.",
+    "Create src/app/api/auth/pin/route.ts: POST (authenticateRequest) sets or changes the transaction PIN (body {pin: 6 digits, currentPin?}) — zod schema in validators.ts; store bcrypt hash in User.pinHash; write audit 'pin.set'. DELETE clears the PIN (requires current pin).",
+    "Create src/lib/pin.ts: verifyTransactionPin(userId, headerValue) — returns ok when the user has no pinHash (PIN optional until set) or when bcrypt.compare(headerValue, pinHash) is true; rate-limit failed attempts via consume(`pin:${userId}`).",
+    "Create src/app/api/auth/password/route.ts: POST (authenticated) {currentPassword, newPassword} — verifies bcrypt, updates hash, bumps tokenVersion so other sessions die, audit 'password.change'.",
+    "Create src/app/api/auth/password/forgot/route.ts: POST {phone} (rate-limited) — creates a PasswordReset with a 6-digit OTP (bcrypt-hashed, 15 min expiry, invalidate previous), sends via src/lib/sms.ts; respond generic success. In non-production include 'devOtp' in the response ONLY when NODE_ENV!=='production' and SMS unconfigured. Create src/app/api/auth/password/reset/route.ts: POST {phone, otp, newPassword} — validates and marks used, updates passwordHash, bumps tokenVersion, audits 'password.reset'.",
+    "Create src/app/api/auth/profile/route.ts: PATCH (authenticated) {fullName?, email?} — zod validated, uniqueness-checked, updates User, audits 'profile.update'. Extend GET /api/auth/me response with referralCode and pinSet: pinHash != null.",
+    "Enforce the transaction PIN on spending: in src/app/api/purchase/route.ts and (later FEAT-003) the service purchase route, read the 'X-Transaction-Pin' header and call verifyTransactionPin before any wallet debit; return 401 'Transaction PIN required/incorrect' when it fails. Wallet funding stays PIN-free.",
+    "Flutter: add ApiService methods setTransactionPin/changeTransactionPin/verifyPinNotNeeded, changePassword, requestPasswordReset, resetPassword, updateProfile, and send 'X-Transaction-Pin' from a dialog helper (lib/presentation/widgets/transaction_pin_dialog.dart).",
+    "Flutter screens: security_screen.dart — add 'Transaction PIN' set/change/remove section wired to the API; profile_screen.dart — editable name/email + change-password dialog wired to the API; signin_screen.dart — 'Forgot password?' flow (phone → OTP → new password) using the new endpoints.",
+    "Backend tests: add test/auth_security.test.ts covering pin set/change/clear, wrong-pin purchase rejection, password change (old token invalid), forgot+reset happy path and wrong OTP, profile update and email-conflict 409. Follow the node-mocks-http + test/db.ts patterns in test/admin_auth.test.ts.",
+    "Update datanaija-backend/README.md endpoint table with the new routes."
+  ],
+  "acceptance_criteria": [
+    "npm test passes including the new auth_security.test.ts tests",
+    "A user with a PIN cannot purchase without the correct X-Transaction-Pin header (tested at API level)",
+    "Password change invalidates previously issued tokens (tokenVersion bump verified by test)",
+    "Forgot/reset completes in non-production with devOtp; wrong OTP returns 401 without changing the password",
+    "flutter analyze reports no new issues; flutter test passes with updated security/profile widget tests"
+  ],
+  "verification": [
+    "cd datanaija-backend; npm test",
+    "cd datanaija-backend; npm run build",
+    "cd data_naija_app; flutter analyze",
+    "cd data_naija_app; flutter test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

@@ -1,0 +1,28 @@
+{
+  "id": "FEAT-006",
+  "type": "test",
+  "description": "Security/isolation verification and end-to-end verification against a live dev server: two test accounts (A and B, dev-database only), wallet isolation, cross-access attempts, duplicate purchase, app-restart-mid-transaction (reconcile), receipt access control, reporting, and admin resolution — verified via actual API responses and DB rows.",
+  "status": "pending",
+  "steps": [
+    "Backend jest isolation suite (new test/isolation.test.ts, node-mocks-http + test/db.ts): register A and B; verify A cannot GET /api/transactions/[B's tx id] (404), cannot list B's deposits/ledger, cannot report on B's transaction, cannot access B's receipt payload; unauthenticated requests 401; suspended-token tokenVersion invalidation; no wallet manipulation via fund verify with a mismatched reference/amount (PaymentIntentError paths).",
+    "Concurrency test (test/concurrency.test.ts): two parallel purchase requests for the same wallet with insufficient combined balance — exactly one succeeds; same idempotency key fired twice concurrently — one transaction, one debit; the signed-webhook and verify endpoint fired together credit once (existing creditWalletAfterSuccessfulPayment guarded by status CAS — prove with a test).",
+    "Create scripts/e2e-verify.mjs (node, uses fetch against http://localhost:3000): sequence — health check; register A (unique phone e.g. from timestamp) and B; login both; GET /api/auth/me; initialize wallet funding for A; when PAYSTACK_SECRET_KEY is set, POST a correctly HMAC-SHA512-signed (charge.success, amount matching the intent) webhook to /api/webhooks/paystack and confirm via GET /api/wallet/balance + /api/wallet/deposits that the credit landed exactly once (this is the verified-credit path; never complete a real hosted payment and never use real customer money); otherwise (dev, no secret) use the dev instant-credit path and note it in the output. Select a data plan via /api/data-plans; purchase as A (Idempotency-Key) — expect 200/202, wallet debited, transaction row persisted; replay the same Idempotency-Key — same ref, no second debit; attempt purchase as B with B's token on A's transaction ref via reconcile — 404; fetch the receipt payload for A's transaction; submit a report for it; admin: sign in via the admin session (or ADMIN_API_KEY), respond + resolve the report; verify the resolved status via A's report list. A duplicate purchase request, a failed purchase (invalid recipient via dev sim), and a pending path (202) are asserted. Print a PASS/FAIL summary per step and exit non-zero on any failure.",
+    "Run the E2E: from datanaija-backend start 'npm run dev' in the background (port 3000), wait for readiness (poll /api/networks), run 'node scripts/e2e-verify.mjs', then STOP the server. Record the output in findings.",
+    "Verify no demo residue: run 'npm test' plus a manual check that grep for 'Chinedu', 'BBKDATA', '0123456789', 'DN123456', 'MockData.transactions' in data_naija_app/lib returns nothing (this grep is a residue check, not the verification itself — the build/test runs above are the verification).",
+    "Update both READMEs: backend endpoint table (new routes) and a short E2E section (how to run scripts/e2e-verify.mjs)."
+  ],
+  "acceptance_criteria": [
+    "All isolation assertions pass: A never reads or mutates B's profile, wallet, deposits, transactions, receipts or reports",
+    "Concurrent/duplicate purchase and double-credit tests pass (no duplicate debits, no duplicate credits)",
+    "scripts/e2e-verify.mjs runs green against a local dev server covering register->login->me->verified deposit->plan->purchase->reconcile->receipt->report->admin resolution, plus failure and pending paths",
+    "No production-facing demo data, fake customer names, or simulated confirmations remain in either codebase (legitimate test fixtures excepted)"
+  ],
+  "verification": [
+    "cd datanaija-backend; npm test",
+    "cd datanaija-backend; npm run build",
+    "cd datanaija-backend; (start dev server in background) ; node scripts/e2e-verify.mjs ; (stop server)",
+    "cd data_naija_app; flutter analyze ; flutter test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

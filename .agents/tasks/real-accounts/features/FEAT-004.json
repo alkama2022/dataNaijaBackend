@@ -1,0 +1,32 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Professional graphical receipts. The current receipt is plain text copied to the clipboard or shared as a string (transaction_detail_screen.dart 'Copy Receipt'/'Share Receipt'), and success_screen shows only a text summary. High priority: a branded PNG rendered in-app and shared/downloaded, with full details, report action, and backend retrieval by transaction id (survives logout).",
+  "status": "pending",
+  "steps": [
+    "Backend: extend GET /api/transactions/[id] (src/app/api/transactions/%5Bid%5D/route.ts, URL-encoded folder) to include a receipt payload: the full transaction row plus {customerRef: user.referralCode, customerName, networkName (via planId -> DataPlan -> Network), providerName (via providerId -> Provider), serviceTypeLabel (map typeKey d/a/c/e/s/p/r/x/b/w to labels), paymentMethod (Transaction.paymentMethod), fee, supportContact, supportEmail (from Setting via a helper in src/lib/admin/settings.ts)}. Keep the where {id, userId} scoping — never expose another customer's receipt.",
+    "Ensure supportContact/supportEmail Setting keys are seeded in prisma/seed.mjs (defaults: 'support@datanaija.app' and a WhatsApp number placeholder the operator edits; these are business contact details, not customer data).",
+    "Flutter: add packages to pubspec.yaml — 'pdf: ^3.11.1' and 'path_provider: ^2.1.5' (run 'flutter pub get'). No other new packages.",
+    "Flutter: create lib/presentation/widgets/receipt_card.dart — a branded receipt widget (Naija Data logo from assets/images/app_logo.jpg, green accent matching Theme primaryColor, rounded card, status badge with color per status, dashed divider, aligned label/value rows for: status, service type, network/provider, plan description, recipient, amount, fees, transaction id, reference, date, time, payment method, customer ID, support contact) wrapped in a RepaintBoundary with a GlobalKey.",
+    "Flutter: create lib/core/utils/receipt_service.dart — capturePng(GlobalKey) -> Uint8List via boundary.toImage(pixelRatio 3).toByteData; buildPdf(receiptData) using the pdf package (same layout, multi-page safe); sharePng(Share.shareXFiles XFile from temp file), sharePdf, saveToDevice(path_provider getApplicationDocumentsDirectory, returns the saved path and shows a snackbar).",
+    "Flutter: create lib/presentation/screens/receipt_screen.dart — full-screen receipt view: fetches the transaction by id (ApiService.getTransactionById) so it works from history and after re-login, renders ReceiptCard, actions: Share (PNG), Download PDF, Copy Reference (Clipboard + snackbar), Report a Problem (navigates to the FEAT-005 report sheet with the transaction pre-filled), View Details (transaction_detail_screen).",
+    "Flutter success_screen.dart: after a successful or pending purchase show a 'View Receipt' button opening receipt_screen with the returned transaction id (backend transaction, not a local fabrication). Pending transactions show a PENDING receipt, never success styling.",
+    "Flutter transaction_detail_screen.dart: replace the plain-text Copy/Share receipt buttons with Share PNG, Download PDF, Copy Reference, and Open Receipt; keep the full details list; add the Report action (FEAT-005).",
+    "Never include passwords, PINs, KYC ids, or gateway secrets in the receipt payload or rendered card.",
+    "Flutter tests: new test/widget/receipt_test.dart — ReceiptCard renders all fields from a sample transaction map; receipt_service unit test with a mocked RepaintBoundary (or golden-free: verify PDF bytes are non-empty and start with '%PDF'); success screen shows View Receipt only for backend transactions."
+  ],
+  "acceptance_criteria": [
+    "GET /api/transactions/[id] returns the full receipt payload and 404s for another user's transaction id (isolation tested in FEAT-006)",
+    "receipt_screen renders a graphical branded receipt for any of the signed-in customer's transactions, fetched from the backend",
+    "Share produces a PNG through the OS share sheet; Download produces a PDF saved to app documents",
+    "flutter analyze / flutter test pass; npm test and npm run build pass"
+  ],
+  "verification": [
+    "cd datanaija-backend; npm test",
+    "cd datanaija-backend; npm run build",
+    "cd data_naija_app; flutter analyze",
+    "cd data_naija_app; flutter test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

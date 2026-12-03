@@ -1,0 +1,34 @@
+{
+  "id": "FEAT-005",
+  "type": "feat",
+  "description": "Transaction reporting and customer support end-to-end, plus admin dashboard integration. The report model and customer endpoints exist (TransactionReport, POST/GET /api/transactions/report) but the categories do not match the required set, there is no screenshot evidence, no support response/resolution tracking, and the admin panel (live surface: datanaija-backend/src/app/admin/(panel)) has no complaints view and no real deposits/refunds visibility.",
+  "status": "pending",
+  "steps": [
+    "Additive migration: extend TransactionReport with 'screenshotData String?' (base64 PNG, <=500KB enforced in zod), 'response String?', 'respondedAt DateTime?', 'resolvedBy String?', 'resolvedAt DateTime?'. Run 'npx prisma migrate dev --name report_lifecycle'. Status lifecycle values: 'Received' | 'In Review' | 'Resolved'.",
+    "validators.ts: extend transactionReportCategories additively (keep the existing seven values so old reports remain valid) with: 'Payment deducted but service not received', 'Wrong plan delivered', 'Transaction still pending', 'Incorrect recipient', 'Payment issue', 'Duplicate transaction', 'Other issue'. Add screenshot field (z.string().max(700000).optional()) to transactionReportSchema; POST /api/transactions/report stores it and returns the report id + auto-attached context (transactionId, ref, type, userId, category, createdAt).",
+    "Create GET src/app/api/transactions/report/[id]/route.ts: customer-scoped single report with the support response, status, timestamps, and the linked transaction's ref/type.",
+    "Create GET src/app/api/transactions/report for updates: keep the existing list but include response/status changes (already user-scoped).",
+    "Admin API: create src/app/api/admin/reports/route.ts (GET list with filters status/transaction ref/user, POST {reportId, action: 'respond'|'resolve', response, outcome?}) authorized via the existing admin session (src/lib/admin/session.ts) or ADMIN_API_KEY pattern used by /api/admin/auto-buy. Responding sets response+respondedAt+status 'In Review'; resolving sets resolvedBy/resolvedAt+status 'Resolved' and optionally triggers a refund of the linked transaction via src/lib/admin/orders.ts refundHeldOrder (only Pending orders, audit-logged) — never a direct balance write.",
+    "Admin panel: create src/app/admin/(panel)/complaints/page.tsx following the pattern of users/page.tsx and orders/page.tsx (server components, PageHeader/Flash from _components/page-parts.tsx, admin.css classes): table of reports (date, customer, phone, transaction ref/type, category, status, message, screenshot link opening a data-URI preview), actions Respond / Resolve via server actions added to src/app/admin/actions.ts (session-checked, writeAuditLog 'report.respond'/'report.resolve'). Add the tab to src/app/admin/_components/admin-sidebar.tsx.",
+    "Admin panel visibility of money flows: extend src/app/admin/(panel)/payments/page.tsx (or add a 'Deposits' section on it) with the real WalletPayment table (reference, customer, amount, status, initiated/completed) using a new query in src/lib/admin/ (e.g. payments.ts); ensure orders/page.tsx surfaces Refunded orders (it lists statuses; add the Refunded chip) and the users page shows balance + deposit count. Add a wallet adjustment action (credit/debit with reason) in users/page.tsx via actions.ts: atomic, requires reason, writes AuditLog 'admin.wallet.adjust', and is disabled by default behind a Setting 'allowAdminAdjust' = 'true' seeded value the operator can turn off.",
+    "Flutter: create lib/presentation/widgets/report_sheet.dart — modal bottom sheet launched from the receipt/details: category picker (the new categories), description (max 1000), optional screenshot (add package 'image_picker: ^5.2.0' to pubspec.yaml, run flutter pub get, compress to <500KB base64), auto-attached ref/ID/type/customer fields shown as read-only, submit via reportTransaction.",
+    "Flutter: create lib/presentation/screens/my_reports_screen.dart (route in app_routes.dart, entry from profile menu): list submitted reports with status chips (Received/In Review/Resolved), response text, and the linked transaction; pull-to-refresh.",
+    "Flutter: wire 'Report a Problem' from receipt_screen (FEAT-004) and transaction_detail_screen; add the entry point in profile_screen.dart menu.",
+    "Backend tests: extend/new test/reports.test.ts — category validation, screenshot size limit, user cannot attach a report to another user's transaction (404), admin respond/resolve lifecycle, resolution of a Pending order refunds exactly once, admin API key required.",
+    "Flutter tests: report sheet submission with mocked API; my_reports list renders statuses; entry points present."
+  ],
+  "acceptance_criteria": [
+    "A customer can submit a report with the new categories + optional screenshot from the receipt, and it persists linked to their own transaction only",
+    "Customers see their reports' status and the support response; admin can respond and resolve with an audit trail",
+    "Admin panel has a Complaints tab and a real deposits view; wallet adjustments are atomic and audit-logged",
+    "npm test, npm run build, flutter analyze, flutter test pass"
+  ],
+  "verification": [
+    "cd datanaija-backend; npm test",
+    "cd datanaija-backend; npm run build",
+    "cd data_naija_app; flutter analyze",
+    "cd data_naija_app; flutter test"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}
