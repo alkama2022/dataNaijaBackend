@@ -20,13 +20,15 @@
  */
 
 import { prisma } from '@/lib/prisma'
-import { selectProviderForPlan } from '@/lib/provider-routing'
 import { creditReferralForPurchase } from '@/lib/referrals'
+import { calculateCurrentPrice, createCustomerPriceQuote, PricingError } from '@/lib/pricing'
+import { PurchaseError, purchaseDataBundle } from '@/lib/purchases'
 import { computeNextRun, type ScheduleSpec } from './schedule'
 import {
   buildTransactionRef,
   defaultDataProvider,
   type DataProvider,
+  fetchLiveProviderPrice,
 } from './provider'
 import type { FrequencyUnit } from './frequency'
 
@@ -50,6 +52,8 @@ export interface SlotOutcome {
 export interface RunOptions {
   /** Override the provider (used by the tests). */
   provider?: DataProvider
+  /** Override live supplier price resolution for focused tests. */
+  priceResolver?: typeof fetchLiveProviderPrice
   /** How old a slot may be before it is skipped instead of executed. */
   graceMinutes?: number
   /** "Now" — injectable for deterministic tests. */
@@ -70,18 +74,6 @@ export interface RunSummary {
     reason?: string
     error?: string
   }>
-}
-
-/** Thrown when the wallet cannot cover the bundle. */
-class InsufficientFundsError extends Error {}
-
-/** True for a Postgres unique-constraint violation (Prisma error P2002). */
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: string }).code === 'P2002'
-  )
 }
 
 /** Back-off before the next attempt of a failed slot. */
@@ -142,6 +134,7 @@ export async function runDueAutoBuySchedules(
       slot,
       now,
       provider,
+      priceResolver: options.priceResolver,
       graceMs,
     })
 
@@ -183,6 +176,7 @@ interface ExecuteArgs {
   slot: Date
   now: Date
   provider: DataProvider
+  priceResolver?: typeof fetchLiveProviderPrice
   graceMs: number
 }
 
@@ -267,52 +261,98 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
 
   const clientRef = buildTransactionRef(schedule.id, slot)
 
-  // ── 5. Re-check price and availability ───────────────────────────
-  const bundle = await provider.resolveBundle({
-    network: schedule.network,
-    planType: schedule.planType,
-    planGb: schedule.planGb,
-    planDays: schedule.planDays,
-    planId: schedule.planId,
-  })
-
-  if (!bundle.available) {
+  if (!schedule.planId) {
     return fail({
       schedule,
       execution,
       slot,
       nextSlot,
       now,
-      message: bundle.reason ?? 'This bundle is no longer available.',
+      message: 'This bundle is no longer available.',
       kind: 'unavailable',
     })
   }
 
-  const price = bundle.price
-
-  // Route the order to the provider the routing rules pick, so the recorded
-  // transaction can be traced back to the provider that delivered it.
-  const routing = bundle.planId
-    ? await selectProviderForPlan({ planId: bundle.planId, sellPrice: price })
-    : { providerId: null, cost: null, margin: null, ranked: [] }
-
-  // ── 6. Balance check before the provider is contacted ────────────
-  const user = await prisma.user.findUnique({
-    where: { id: schedule.userId },
-  })
-  if (!user) {
+  let quote: Awaited<ReturnType<typeof createCustomerPriceQuote>>
+  try {
+    const currentPrice = await calculateCurrentPrice(schedule.planId, now)
+    if (currentPrice.sellingPrice > schedule.price) {
+      return await pauseForPriceChange({
+        schedule,
+        execution,
+        now,
+        currentPrice: currentPrice.sellingPrice,
+      })
+    }
+    quote = await createCustomerPriceQuote({
+      userId: schedule.userId,
+      planId: schedule.planId,
+      now,
+    })
+  } catch (error) {
+    const message =
+      error instanceof PricingError
+        ? error.message
+        : 'Current verified pricing is unavailable.'
     return fail({
       schedule,
       execution,
       slot,
       nextSlot,
       now,
-      message: 'Your account could not be found.',
-      kind: 'internal',
+      message,
+      kind: 'unavailable',
     })
   }
 
-  if (user.balance < price) {
+  if (quote.quote.sellingPrice > schedule.price) {
+    await prisma.priceQuote.update({
+      where: { id: quote.quote.id },
+      data: { status: 'Repriced' },
+    })
+    return await pauseForPriceChange({
+      schedule,
+      execution,
+      now,
+      currentPrice: quote.quote.sellingPrice,
+    })
+  }
+
+  let purchase: Awaited<ReturnType<typeof purchaseDataBundle>>
+  try {
+    purchase = await purchaseDataBundle({
+      userId: schedule.userId,
+      network: schedule.network,
+      type: `${schedule.planGb} - ${schedule.planDays}`,
+      dataType: schedule.planType,
+      planId: schedule.planId,
+      quoteId: quote.quote.id,
+      phone: schedule.phone,
+      idempotencyKey: clientRef,
+      transactionRef: clientRef,
+      autoBuyScheduleId: schedule.id,
+      provider,
+      priceResolver: args.priceResolver,
+    })
+  } catch (error) {
+    if (error instanceof PurchaseError && error.reason === 'price-changed') {
+      return await pauseForPriceChange({
+        schedule,
+        execution,
+        now,
+        currentPrice: error.currentQuote?.sellingPrice,
+      })
+    }
+    const kind: FailureKind =
+      error instanceof PurchaseError && error.reason === 'insufficient-funds'
+        ? 'insufficient-funds'
+        : error instanceof PurchaseError &&
+            error.reason === 'bundle-unavailable'
+          ? 'unavailable'
+          : error instanceof PurchaseError &&
+              error.reason === 'provider-unavailable'
+            ? 'provider'
+            : 'internal'
     return fail({
       schedule,
       execution,
@@ -320,159 +360,87 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
       nextSlot,
       now,
       message:
-        'Not enough balance. Fund your wallet so the automatic purchase can continue.',
-      kind: 'insufficient-funds',
+        error instanceof PurchaseError
+          ? error.message
+          : 'The purchase could not be completed.',
+      kind,
     })
   }
 
-  // ── 7. Provider delivery ─────────────────────────────────────────
-  const purchase = await provider.purchase({
-    network: schedule.network,
-    planType: schedule.planType,
-    planGb: schedule.planGb,
-    planDays: schedule.planDays,
-    planId: schedule.planId,
-    phone: schedule.phone,
-    amount: price,
-    clientRef,
+  if (purchase.pending) {
+    await prisma.autoBuyExecution.update({
+      where: { id: execution.id },
+      data: {
+        status: 'Pending',
+        amount: Math.abs(purchase.transaction.amount),
+        ref: purchase.transaction.ref,
+        error: 'Delivery is awaiting provider confirmation.',
+      },
+    })
+    await prisma.autoBuySchedule.update({
+      where: { id: schedule.id },
+      data: {
+        nextRunAt: new Date(
+          slot.getTime() +
+            retryDelayMinutes('provider', execution.attempt) * 60_000
+        ),
+        pendingSlot: slot,
+        lastRunAt: now,
+        lockedUntil: null,
+      },
+    })
+    return { outcome: 'skipped', reason: 'delivery-pending' }
+  }
+
+  if (purchase.transaction.status !== 'Successful') {
+    const message = 'The provider could not complete this purchase.'
+    await prisma.autoBuyExecution.update({
+      where: { id: execution.id },
+      data: {
+        status: 'Failed',
+        amount: 0,
+        ref: purchase.transaction.ref,
+        error: message,
+      },
+    })
+    await prisma.autoBuySchedule.update({
+      where: { id: schedule.id },
+      data: {
+        nextRunAt: nextSlot,
+        pendingSlot: null,
+        lastRunAt: now,
+        lockedUntil: null,
+        consecutiveFailures: 0,
+      },
+    })
+    await prisma.notification.create({
+      data: {
+        userId: schedule.userId,
+        title: 'Auto-Buy failed',
+        body: message,
+        letter: 'D',
+        isRead: false,
+      },
+    })
+    return { outcome: 'failed', error: message }
+  }
+
+  const amount = Math.abs(purchase.transaction.amount)
+  await prisma.autoBuyExecution.update({
+    where: { id: execution.id },
+    data: {
+      status: 'Successful',
+      amount,
+      ref: purchase.transaction.ref,
+      error: null,
+    },
   })
-
-  if (!purchase.success) {
-    return fail({
-      schedule,
-      execution,
-      slot,
-      nextSlot,
-      now,
-      message: purchase.error ?? 'The purchase could not be completed.',
-      kind: 'provider',
-    })
-  }
-
-  // ── 7b. Confirm the delivery before any money moves ───────────
-  // The provider accepted the order; before the wallet is debited and the
-  // transaction recorded do we hear back that the data was delivered. When a
-  // provider cannot confirm, nothing is charged.
-  if (provider.verifyDelivery) {
-    const delivery = await provider.verifyDelivery({
-      clientRef,
-      providerReference: purchase.reference,
-      phone: schedule.phone,
-    })
-    if (!delivery.success) {
-      return fail({
-        schedule,
-        execution,
-        slot,
-        nextSlot,
-        now,
-        message: delivery.error ?? 'The delivery could not be confirmed.',
-        kind: 'provider',
-      })
-    }
-  }
-
-  // ── 8. Charge the wallet and record the transaction together ─────
-  try {
-    await prisma.$transaction(async (tx) => {
-      // `balance: { gte: price }` makes the debit atomic: the wallet can
-      // never go negative, even with two purchases racing.
-      const deducted = await tx.user.updateMany({
-        where: { id: schedule.userId, balance: { gte: price } },
-        data: { balance: { decrement: price } },
-      })
-      if (deducted.count === 0) {
-        throw new InsufficientFundsError()
-      }
-
-      await tx.transaction.create({
-        data: {
-          userId: schedule.userId,
-          title: 'Auto-Buy Data Purchase',
-          subtitle: `${schedule.network} ${schedule.planGb} - ${schedule.planDays}`,
-          amount: -price,
-          status: 'Successful',
-          phone: schedule.phone,
-          // Deterministic reference — a duplicate charge is rejected by the
-          // unique constraint on `Transaction.ref`.
-          ref: clientRef,
-          typeKey: 'd',
-          date: now,
-          autoBuyScheduleId: schedule.id,
-          providerId: routing.providerId,
-          providerCost: routing.cost,
-          planId: schedule.planId,
-        },
-      })
-
-      await tx.autoBuyExecution.update({
-        where: { id: execution.id },
-        data: {
-          status: 'Successful',
-          amount: price,
-          ref: clientRef,
-          error: null,
-        },
-      })
-    })
-  } catch (error) {
-    if (error instanceof InsufficientFundsError) {
-      return fail({
-        schedule,
-        execution,
-        slot,
-        nextSlot,
-        now,
-        message:
-          'Not enough balance. Fund your wallet so the automatic purchase can continue.',
-        kind: 'insufficient-funds',
-      })
-    }
-
-    if (isUniqueViolation(error)) {
-      // The reference already exists: this slot was charged before.
-      // Record it as done instead of charging again.
-      const previous = await prisma.transaction.findUnique({
-        where: { ref: clientRef },
-      })
-      if (previous?.status === 'Successful') {
-        await creditReferralForPurchase({
-          buyerId: schedule.userId,
-          transactionRef: previous.ref,
-          amount: Math.abs(previous.amount),
-          cost: previous.providerCost,
-        })
-      }
-      await prisma.autoBuyExecution.update({
-        where: { id: execution.id },
-        data: { status: 'Successful', amount: price, ref: clientRef, error: null },
-      })
-      await advance(schedule, slot, nextSlot, now)
-      return { outcome: 'skipped', reason: 'already-charged' }
-    }
-
-    return fail({
-      schedule,
-      execution,
-      slot,
-      nextSlot,
-      now,
-      message: 'The purchase could not be completed.',
-      kind: 'internal',
-    })
-  }
-
-  // ── 9. Success ───────────────────────────────────────────────────
-  // A referred customer who just completed an automatic purchase earns their
-  // referrer the first-purchase bonus, or the commission on every later purchase.
-  // Replayed slots never reach this point, so the reward belongs to the first charge.
   await creditReferralForPurchase({
     buyerId: schedule.userId,
-    transactionRef: clientRef,
-    amount: price,
-    cost: routing.cost,
+    transactionRef: purchase.transaction.ref,
+    amount,
+    cost: purchase.cost,
   })
-
   await prisma.autoBuySchedule.update({
     where: { id: schedule.id },
     data: {
@@ -483,7 +451,6 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
       consecutiveFailures: 0,
     },
   })
-
   await prisma.notification.create({
     data: {
       userId: schedule.userId,
@@ -493,8 +460,43 @@ async function executeSlot(args: ExecuteArgs): Promise<SlotOutcome> {
       isRead: false,
     },
   })
-
   return { outcome: 'successful' }
+}
+
+async function pauseForPriceChange(input: {
+  schedule: ExecuteArgs['schedule']
+  execution: { id: string }
+  now: Date
+  currentPrice?: number
+}): Promise<SlotOutcome> {
+  const message =
+    input.currentPrice === undefined
+      ? 'The bundle price changed. Auto-Buy was paused; review the new price and confirm before resuming.'
+      : `The bundle price is now ₦${input.currentPrice}. Auto-Buy was paused; review and confirm the new price before resuming.`
+  await prisma.autoBuyExecution.update({
+    where: { id: input.execution.id },
+    data: { status: 'Skipped', error: message },
+  })
+  await prisma.autoBuySchedule.update({
+    where: { id: input.schedule.id },
+    data: {
+      status: 'Paused',
+      pendingSlot: null,
+      lastRunAt: input.now,
+      lockedUntil: null,
+      consecutiveFailures: 0,
+    },
+  })
+  await prisma.notification.create({
+    data: {
+      userId: input.schedule.userId,
+      title: 'Auto-Buy paused: price changed',
+      body: message,
+      letter: 'D',
+      isRead: false,
+    },
+  })
+  return { outcome: 'skipped', reason: 'price-changed', error: message }
 }
 
 /** Moves the rule on to its next regular slot. */

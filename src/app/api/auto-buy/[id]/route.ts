@@ -9,6 +9,7 @@ import {
   resolveAnchor,
 } from '@/lib/auto_buy/schedule'
 import { resolveBundleFromCatalogue } from '@/lib/auto_buy/provider'
+import { calculateCurrentPrice, PricingError } from '@/lib/pricing'
 import { presentSchedule, presentExecution } from '@/lib/auto_buy/presenter'
 import { DEFAULT_TIMEZONE } from '@/lib/time'
 import { logger } from '@/lib/logger'
@@ -101,6 +102,22 @@ export const PATCH = withLogging(async function PATCH(
             { status: 400 }
           )
         }
+        if (!existing.planId) {
+          return NextResponse.json(
+            { error: 'This bundle is no longer available.' },
+            { status: 409 }
+          )
+        }
+        const currentPrice = await calculateCurrentPrice(existing.planId)
+        if (currentPrice.sellingPrice > existing.price) {
+          return NextResponse.json(
+            {
+              error: `The bundle price is now ₦${currentPrice.sellingPrice}. Edit the schedule and explicitly confirm the new price before resuming.`,
+              currentPrice: currentPrice.sellingPrice,
+            },
+            { status: 409 }
+          )
+        }
         // Recompute the next slot so a resumed rule starts from now.
         const anchorAt = resolveAnchor({
           from: now,
@@ -116,6 +133,7 @@ export const PATCH = withLogging(async function PATCH(
           where: { id: existing.id },
           data: {
             status: 'Active',
+            price: currentPrice.sellingPrice,
             anchorAt,
             nextRunAt: computeNextRun(
               {
@@ -199,6 +217,32 @@ export const PATCH = withLogging(async function PATCH(
         { status: 400 }
       )
     }
+    if (!bundle.planId) {
+      return NextResponse.json(
+        { error: 'This bundle does not have a valid catalogue id.' },
+        { status: 400 }
+      )
+    }
+
+    const currentPrice = await calculateCurrentPrice(bundle.planId)
+    if (input.price !== currentPrice.sellingPrice) {
+      return NextResponse.json(
+        {
+          error: `The current bundle price is ₦${currentPrice.sellingPrice}. Review and confirm the updated price.`,
+          currentPrice: currentPrice.sellingPrice,
+        },
+        { status: 409 }
+      )
+    }
+    if (
+      currentPrice.sellingPrice !== existing.price &&
+      input.consent !== true
+    ) {
+      return NextResponse.json(
+        { error: 'Explicit consent is required to change the Auto-Buy price.' },
+        { status: 400 }
+      )
+    }
 
     const timeOfDay = input.timeOfDay ?? existing.timeOfDay
     const timezone = input.timezone ?? existing.timezone ?? DEFAULT_TIMEZONE
@@ -221,7 +265,7 @@ export const PATCH = withLogging(async function PATCH(
         planGb,
         planDays,
         planId: bundle.planId,
-        price: bundle.price,
+        price: currentPrice.sellingPrice,
         phone: input.phone ?? existing.phone,
         frequency,
         interval,
@@ -250,6 +294,12 @@ export const PATCH = withLogging(async function PATCH(
 
     return NextResponse.json({ success: true, schedule: presentSchedule(updated) })
   } catch (error) {
+    if (error instanceof PricingError) {
+      return NextResponse.json(
+        { error: error.message, reason: error.reason },
+        { status: error.status }
+      )
+    }
     logger.error({ requestId: 'unknown', event: 'auto-buy.update.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }

@@ -5,9 +5,14 @@
 // confirmed provider delivery, correct retry behaviour.
 
 import { prisma } from '@/lib/prisma'
-import { runDueAutoBuySchedules } from '@/lib/auto_buy/runner'
+import {
+  runDueAutoBuySchedules as runScheduler,
+  type RunOptions,
+} from '@/lib/auto_buy/runner'
 import type {
+  BundleLookup,
   DataProvider,
+  LiveProviderPrice,
   ProviderPurchaseInput,
 } from '@/lib/auto_buy/provider'
 import { buildTransactionRef } from '@/lib/auto_buy/provider'
@@ -36,7 +41,7 @@ function fakeProvider(options: {
     async purchase(input) {
       calls.push(input)
       if (options.failWith) {
-        return { success: false, error: options.failWith }
+        return { success: false, outcome: 'failed', error: options.failWith }
       }
       return { success: true, reference: `PRV-${calls.length}` }
     },
@@ -53,6 +58,10 @@ async function createSchedule(options: {
   anchorAt?: Date
   maxRetries?: number
 }) {
+  const plan = await prisma.dataPlan.findFirst({
+    where: { network: { name: 'MTN' }, type: 'SME', gb: '1GB' },
+  })
+  if (!plan) throw new Error('Auto-Buy test plan was not seeded.')
   return await prisma.autoBuySchedule.create({
     data: {
       userId: options.userId,
@@ -60,7 +69,7 @@ async function createSchedule(options: {
       planType: 'SME',
       planGb: '1GB',
       planDays: '30 Days',
-      planId: 'plan-1',
+      planId: plan.id,
       price: 300,
       phone: '08012345678',
       frequency: 'daily',
@@ -81,7 +90,88 @@ async function createSchedule(options: {
 
 beforeEach(async () => {
   await freshDatabase()
+  process.env.DATA_PROVIDER_NAME = 'test-supplier'
+  const provider = await prisma.provider.create({
+    data: {
+      name: process.env.DATA_PROVIDER_NAME,
+      adapterKey: 'generic-http-v1',
+      isActive: true,
+      maxPriceAgeMinutes: 1440,
+    },
+  })
+  await prisma.pricingRule.create({
+    data: {
+      scope: 'GLOBAL',
+      scopeKey: 'global',
+      fixedProfit: 30,
+      minimumProfit: 30,
+    },
+  })
+  const plans = await prisma.dataPlan.findMany()
+  for (const plan of plans) {
+    await prisma.providerPlanCost.create({
+      data: {
+        providerId: provider.id,
+        planId: plan.id,
+        cost: plan.price - 30,
+        fee: 0,
+        source: 'live',
+        availability: 'available',
+        lastVerifiedAt: new Date('2026-10-20T07:00:00.000Z'),
+      },
+    })
+  }
 })
+
+async function fakePriceResolver(
+  input: BundleLookup
+): Promise<LiveProviderPrice> {
+  const provider = await prisma.provider.findUnique({
+    where: { name: process.env.DATA_PROVIDER_NAME },
+  })
+  const cost = provider && input.planId
+    ? await prisma.providerPlanCost.findUnique({
+        where: {
+          providerId_planId: {
+            providerId: provider.id,
+            planId: input.planId,
+          },
+        },
+      })
+    : null
+  return {
+    available: Boolean(cost),
+    providerCost: cost?.cost ?? null,
+    fee: cost?.fee ?? null,
+    currency: 'NGN',
+    planId: input.planId ?? '',
+    verifiedAt: new Date('2026-10-20T07:00:30.000Z'),
+    responseMs: 1,
+    error: cost ? null : 'Supplier price unavailable.',
+  }
+}
+
+async function unavailablePriceResolver(
+  input: BundleLookup
+): Promise<LiveProviderPrice> {
+  return {
+    available: false,
+    providerCost: null,
+    fee: null,
+    currency: 'NGN',
+    planId: input.planId ?? '',
+    verifiedAt: new Date('2026-10-20T07:00:30.000Z'),
+    responseMs: 1,
+    error: 'Supplier quote is unavailable.',
+  }
+}
+
+async function runDueAutoBuySchedules(options: RunOptions) {
+  return runScheduler({
+    ...options,
+    priceResolver: options.priceResolver ?? fakePriceResolver,
+  })
+}
 
 describe('Auto-Buy runner — successful purchase', () => {
   test('charges the wallet, records the transaction and advances the schedule', async () => {
@@ -192,7 +282,7 @@ describe('Auto-Buy runner — money safety', () => {
     expect(updated!.balance).toBeGreaterThanOrEqual(0)
   })
 
-  test('a failed delivery is not charged and is retried', async () => {
+  test('a definitive provider rejection is refunded and closes the slot', async () => {
     const user = await createUser({ balance: 5000 })
     const slot = new Date('2026-10-20T07:00:00.000Z')
     const schedule = await createSchedule({ userId: user.id, nextRunAt: slot })
@@ -211,18 +301,18 @@ describe('Auto-Buy runner — money safety', () => {
     const transactions = await prisma.transaction.findMany({
       where: { userId: user.id },
     })
-    expect(transactions).toHaveLength(0)
+    expect(transactions).toHaveLength(1)
+    expect(transactions[0].status).toBe('Failed')
 
     const reloaded = await prisma.autoBuySchedule.findUnique({
       where: { id: schedule.id },
     })
-    // 15 minutes back-off for a transient provider error.
-    expect(reloaded?.nextRunAt.toISOString()).toBe('2026-10-20T07:15:00.000Z')
-    expect(reloaded?.pendingSlot?.toISOString()).toBe(slot.toISOString())
-    expect(reloaded?.consecutiveFailures).toBe(1)
+    expect(reloaded?.nextRunAt.toISOString()).toBe('2026-10-21T07:00:00.000Z')
+    expect(reloaded?.pendingSlot).toBeNull()
+    expect(reloaded?.consecutiveFailures).toBe(0)
   })
 
-  test('pauses the rule once the retries are used up', async () => {
+  test('pauses the rule when verified provider pricing remains unavailable', async () => {
     const user = await createUser({ balance: 5000 })
     const slot = new Date('2026-10-20T07:00:00.000Z')
     const schedule = await createSchedule({
@@ -231,10 +321,11 @@ describe('Auto-Buy runner — money safety', () => {
       maxRetries: 1,
     })
 
-    const { provider } = fakeProvider({ failWith: 'Provider is down.' })
+    const { provider } = fakeProvider()
     await runDueAutoBuySchedules({
       now: new Date('2026-10-20T07:00:30.000Z'),
       provider,
+      priceResolver: unavailablePriceResolver,
     })
 
     const reloaded = await prisma.autoBuySchedule.findUnique({
@@ -254,10 +345,11 @@ describe('Auto-Buy runner — money safety', () => {
     const slot = new Date('2026-10-20T07:00:00.000Z')
     const schedule = await createSchedule({ userId: user.id, nextRunAt: slot })
 
-    const { provider, calls } = fakeProvider({ available: false })
+    const { provider, calls } = fakeProvider()
     const summary = await runDueAutoBuySchedules({
       now: new Date('2026-10-20T07:00:30.000Z'),
       provider,
+      priceResolver: unavailablePriceResolver,
     })
 
     expect(summary.failed).toBe(1)
@@ -270,7 +362,7 @@ describe('Auto-Buy runner — money safety', () => {
       where: { scheduleId: schedule.id },
     })
     expect(executions[0].status).toBe('Failed')
-    expect(executions[0].error).toContain('no longer available')
+    expect(executions[0].error).toContain('verified')
   })
 })
 

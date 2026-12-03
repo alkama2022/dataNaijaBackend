@@ -10,6 +10,7 @@ import {
 } from '@/lib/auto_buy/schedule'
 import { resolveBundleFromCatalogue } from '@/lib/auto_buy/provider'
 import { presentSchedule } from '@/lib/auto_buy/presenter'
+import { calculateCurrentPrice, PricingError } from '@/lib/pricing'
 import { DEFAULT_TIMEZONE } from '@/lib/time'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
@@ -98,6 +99,23 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
+    if (!bundle.planId) {
+      return NextResponse.json(
+        { error: 'This bundle does not have a valid catalogue id.' },
+        { status: 400 }
+      )
+    }
+
+    const currentPrice = await calculateCurrentPrice(bundle.planId)
+    if (input.price !== currentPrice.sellingPrice) {
+      return NextResponse.json(
+        {
+          error: `The current bundle price is ₦${currentPrice.sellingPrice}. Review and confirm the updated price.`,
+          currentPrice: currentPrice.sellingPrice,
+        },
+        { status: 409 }
+      )
+    }
 
     const anchorAt = resolveAnchor({
       from: now,
@@ -130,7 +148,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         planGb: input.planGb,
         planDays: input.planDays,
         planId: bundle.planId,
-        price: bundle.price,
+        price: currentPrice.sellingPrice,
         phone: input.phone,
         frequency: input.frequency,
         interval,
@@ -152,6 +170,12 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       schedule: presentSchedule(schedule),
     })
   } catch (error) {
+    if (error instanceof PricingError) {
+      return NextResponse.json(
+        { error: error.message, reason: error.reason },
+        { status: error.status }
+      )
+    }
     logger.error({ requestId: 'unknown', event: 'auto-buy.create.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
