@@ -94,7 +94,7 @@ export function getPriceFreshness(input: {
 }
 
 function safeSum(values: number[]): number {
-  let total = 0n
+  let total = BigInt(0)
   for (const value of values) {
     if (!Number.isSafeInteger(value) || value < 0) {
       throw new PricingError(
@@ -129,7 +129,7 @@ function percentageProfit(providerCost: number, basisPoints: number): number {
     )
   }
   const product = BigInt(providerCost) * BigInt(basisPoints)
-  const result = (product + 9_999n) / 10_000n
+  const result = (product + BigInt(9999)) / BigInt(10000)
   if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new PricingError(
       'pricing-rule-missing',
@@ -452,6 +452,7 @@ export async function getQuoteForPurchase(input: {
   quoteId: string
   userId: string
   now?: Date
+  priceResolver?: typeof fetchLiveProviderPrice
 }) {
   const now = input.now ?? new Date()
   const quote = await prisma.priceQuote.findUnique({
@@ -503,7 +504,8 @@ export async function getQuoteForPurchase(input: {
     )
   }
 
-  const live: LiveProviderPrice = await fetchLiveProviderPrice({
+  const live: LiveProviderPrice = await (input.priceResolver ??
+    fetchLiveProviderPrice)({
     network: quote.plan.network.name,
     planType: quote.plan.type,
     planGb: quote.plan.gb,

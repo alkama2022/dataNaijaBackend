@@ -36,7 +36,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const { network, type, dataType, phone, planId } = parsed.data
+    const { network, type, dataType, phone, planId, quoteId } = parsed.data
 
     const rateLimit = await consume(`purchase:${userId}`, { limit: 5, windowMs: 60_000 })
     if (!rateLimit.allowed) {
@@ -79,6 +79,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       type,
       dataType,
       planId,
+      quoteId,
       phone,
       idempotencyKey: request.headers.get('idempotency-key'),
     })
@@ -132,7 +133,13 @@ export const POST = withLogging(async function POST(request: NextRequest) {
     }, { status: result.pending ? 202 : 200 })
   } catch (error) {
     if (error instanceof PurchaseError) {
-      return NextResponse.json({ error: error.message }, { status: error.status })
+      return NextResponse.json(
+        {
+          error: error.message,
+          ...(error.currentQuote ? { currentQuote: error.currentQuote } : {}),
+        },
+        { status: error.status }
+      )
     }
     logger.error({ requestId: 'unknown', event: 'purchase.error', error })
     await writeAuditLog({

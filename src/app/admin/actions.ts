@@ -19,6 +19,7 @@ import {
 } from '@/lib/admin/orders'
 import { writeAuditLog } from '@/lib/audit'
 import { logger } from '@/lib/logger'
+import { syncProviderPrices } from '@/lib/provider-pricing-sync'
 
 /**
  * The admin panel's writes.
@@ -271,6 +272,190 @@ export async function addPlan(formData: FormData) {
 
   revalidatePath('/admin/prices')
   flash('/admin/prices', 'Plan added. Press Save prices to publish it.')
+}
+
+export async function savePricingRule(formData: FormData) {
+  const admin = await requireAdmin()
+  const scope = text(formData, 'scope')
+  const networkId = text(formData, 'networkId')
+  const planId = text(formData, 'planId')
+  if (!['GLOBAL', 'NETWORK', 'PLAN'].includes(scope)) {
+    fail('/admin/prices', 'Choose a valid pricing rule scope.')
+  }
+
+  let scopeKey = 'global'
+  let resolvedNetworkId: string | null = null
+  let resolvedPlanId: string | null = null
+  if (scope === 'NETWORK') {
+    const network = await prisma.network.findUnique({ where: { id: networkId } })
+    if (!network) fail('/admin/prices', 'Choose an existing network.')
+    resolvedNetworkId = network.id
+    scopeKey = `network:${network.id}`
+  } else if (scope === 'PLAN') {
+    const plan = await prisma.dataPlan.findUnique({
+      where: { id: planId },
+      select: { id: true, networkId: true },
+    })
+    if (!plan) fail('/admin/prices', 'Choose an existing bundle.')
+    resolvedPlanId = plan.id
+    resolvedNetworkId = plan.networkId
+    scopeKey = `plan:${plan.id}`
+  }
+
+  function optionalInteger(name: string, maximum = 10_000_000) {
+    const raw = text(formData, name)
+    if (!raw) return null
+    const value = Number(raw)
+    if (!Number.isSafeInteger(value) || value < 0 || value > maximum) {
+      fail('/admin/prices', `Enter a valid ${name}.`)
+    }
+    return value
+  }
+
+  const fixedProfit = optionalInteger('fixedProfit')
+  const percentageBps = optionalInteger('percentageBps', 1_000_000)
+  const minimumProfit = optionalInteger('minimumProfit')
+  const transactionFee = optionalInteger('transactionFee')
+  const maximumSellingPrice = optionalInteger('maximumSellingPrice')
+  const isActive = text(formData, 'isActive') === 'true'
+  if (
+    fixedProfit === null &&
+    percentageBps === null &&
+    minimumProfit === null &&
+    transactionFee === null &&
+    maximumSellingPrice === null
+  ) {
+    fail('/admin/prices', 'Enter at least one pricing rule value.')
+  }
+  if (scope === 'GLOBAL' && minimumProfit === null) {
+    fail('/admin/prices', 'Configure a global minimum profit before pricing.')
+  }
+
+  const previous = await prisma.pricingRule.findUnique({ where: { scopeKey } })
+  await prisma.pricingRule.upsert({
+    where: { scopeKey },
+    create: {
+      scope,
+      scopeKey,
+      networkId: resolvedNetworkId,
+      planId: resolvedPlanId,
+      fixedProfit,
+      percentageBps,
+      minimumProfit,
+      transactionFee,
+      maximumSellingPrice,
+      isActive,
+      createdById: admin.id,
+      updatedById: admin.id,
+    },
+    update: {
+      scope,
+      networkId: resolvedNetworkId,
+      planId: resolvedPlanId,
+      fixedProfit,
+      percentageBps,
+      minimumProfit,
+      transactionFee,
+      maximumSellingPrice,
+      isActive,
+      updatedById: admin.id,
+    },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    eventType: 'admin.pricing_rule.updated',
+    outcome: 'success',
+    previousState: previous
+      ? {
+          fixedProfit: previous.fixedProfit,
+          percentageBps: previous.percentageBps,
+          minimumProfit: previous.minimumProfit,
+          transactionFee: previous.transactionFee,
+          maximumSellingPrice: previous.maximumSellingPrice,
+          isActive: previous.isActive,
+        }
+      : undefined,
+    newState: {
+      scope,
+      scopeKey,
+      fixedProfit,
+      percentageBps,
+      minimumProfit,
+      transactionFee,
+      maximumSellingPrice,
+      isActive,
+    },
+  })
+  revalidatePath('/admin/prices')
+  revalidatePath('/admin/providers')
+  flash('/admin/prices', 'Dynamic pricing rule saved.')
+}
+
+export async function saveProviderPricingPolicy(formData: FormData) {
+  const admin = await requireAdmin()
+  const providerId = text(formData, 'providerId')
+  const maxPriceAgeMinutes = Number(text(formData, 'maxPriceAgeMinutes'))
+  const pricingSyncIntervalMinutes = Number(
+    text(formData, 'pricingSyncIntervalMinutes')
+  )
+  if (
+    !Number.isSafeInteger(maxPriceAgeMinutes) ||
+    maxPriceAgeMinutes < 1 ||
+    maxPriceAgeMinutes > 1440 ||
+    !Number.isSafeInteger(pricingSyncIntervalMinutes) ||
+    pricingSyncIntervalMinutes < 1 ||
+    pricingSyncIntervalMinutes > 1440 ||
+    maxPriceAgeMinutes < pricingSyncIntervalMinutes
+  ) {
+    fail(
+      '/admin/prices',
+      'Price freshness must be at least as long as the synchronization interval.'
+    )
+  }
+  const previous = await prisma.provider.findUnique({
+    where: { id: providerId },
+  })
+  if (!previous) fail('/admin/prices', 'Provider not found.')
+  await prisma.provider.update({
+    where: { id: providerId },
+    data: { maxPriceAgeMinutes, pricingSyncIntervalMinutes },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    eventType: 'admin.provider.pricing_policy.updated',
+    outcome: 'success',
+    previousState: {
+      maxPriceAgeMinutes: previous.maxPriceAgeMinutes,
+      pricingSyncIntervalMinutes: previous.pricingSyncIntervalMinutes,
+    },
+    newState: { maxPriceAgeMinutes, pricingSyncIntervalMinutes },
+    metadata: { providerId },
+  })
+  revalidatePath('/admin/prices')
+  revalidatePath('/admin/providers')
+  flash('/admin/prices', 'Provider price policy saved.')
+}
+
+export async function syncProviderPricesAction() {
+  const admin = await requireAdmin()
+  try {
+    const result = await syncProviderPrices({ force: true })
+    await writeAuditLog({
+      actorType: 'admin',
+      actorId: admin.id,
+      eventType: 'admin.provider.price_sync.requested',
+      outcome: 'success',
+      metadata: result,
+    })
+    revalidatePath('/admin/prices')
+    revalidatePath('/admin/providers')
+    flash('/admin/prices', `Price sync finished: ${result.status}.`)
+  } catch (error) {
+    logger.error({ event: 'admin.provider.price_sync.failed', actorId: admin.id, error })
+    fail('/admin/prices', 'Price synchronization failed. Check provider status.')
+  }
 }
 
 // ── Providers ─────────────────────────────────────────────────────

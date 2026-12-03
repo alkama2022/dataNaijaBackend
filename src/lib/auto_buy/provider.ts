@@ -49,6 +49,10 @@ export interface ProviderPurchaseResult {
   outcome?: 'successful' | 'failed' | 'pending' | 'unknown'
   /** The provider's own reference for the delivery. */
   reference?: string
+  /** Amount actually charged by the supplier, when explicitly reported. */
+  actualCost?: number
+  /** Actual supplier-side fee, when explicitly reported. */
+  actualFee?: number
   error?: string
 }
 
@@ -64,6 +68,8 @@ export interface ProviderDeliveryInput {
 export interface ProviderDeliveryResult {
   success: boolean
   outcome?: 'successful' | 'failed' | 'pending' | 'unknown'
+  actualCost?: number
+  actualFee?: number
   error?: string
 }
 
@@ -191,6 +197,8 @@ interface HttpProviderResponse {
   error?: string
   status?: string
   data?: HttpProviderResponse
+  actualCost?: number
+  actualFee?: number
 }
 
 function providerOutcome(
@@ -463,6 +471,14 @@ export async function purchaseWithProvider(
     success: outcome === 'successful',
     outcome,
     reference: result.body.reference,
+    ...(Number.isSafeInteger(result.body.actualCost) &&
+      (result.body.actualCost as number) >= 0
+      ? { actualCost: result.body.actualCost }
+      : {}),
+    ...(Number.isSafeInteger(result.body.actualFee) &&
+      (result.body.actualFee as number) >= 0
+      ? { actualFee: result.body.actualFee }
+      : {}),
     error:
       success === true
         ? undefined
@@ -491,6 +507,14 @@ export async function verifyDeliveryWithProvider(
   return {
     success: outcome === 'successful',
     outcome,
+    ...(Number.isSafeInteger(result.body.actualCost) &&
+      (result.body.actualCost as number) >= 0
+      ? { actualCost: result.body.actualCost }
+      : {}),
+    ...(Number.isSafeInteger(result.body.actualFee) &&
+      (result.body.actualFee as number) >= 0
+      ? { actualFee: result.body.actualFee }
+      : {}),
     error:
       success === true
         ? undefined

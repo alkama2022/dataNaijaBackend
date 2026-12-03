@@ -3,13 +3,14 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { reverseReferralForPurchase } from '@/lib/referrals'
 import { writeAuditLog } from '@/lib/audit'
-import { selectProviderForPlan } from '@/lib/provider-routing'
 import {
   defaultDataProvider,
   isDataProviderConfigured,
+  fetchLiveProviderPrice,
   type DataProvider,
   type ProviderPurchaseInput,
 } from '@/lib/auto_buy/provider'
+import { getQuoteForPurchase, PricingError } from '@/lib/pricing'
 
 /** The reason a purchase could not be completed. */
 export type PurchaseFailure =
@@ -27,11 +28,22 @@ export type PurchaseFailure =
 export class PurchaseError extends Error {
   readonly reason: PurchaseFailure
   readonly status: number
+  readonly currentQuote?: {
+    quoteId: string
+    sellingPrice: number
+    expiresAt: string
+  }
 
-  constructor(reason: PurchaseFailure, message: string, status: number) {
+  constructor(
+    reason: PurchaseFailure,
+    message: string,
+    status: number,
+    currentQuote?: PurchaseError['currentQuote']
+  ) {
     super(message)
     this.reason = reason
     this.status = status
+    this.currentQuote = currentQuote
   }
 }
 
@@ -45,12 +57,15 @@ export interface PurchaseInput {
   dataType?: string | null
   /** The id of the catalogue row, when the client knows it. */
   planId?: string | null
+  /** Customer-bound quote created by POST /api/purchase/quote. */
+  quoteId: string
   /** The recipient number. */
   phone: string
   /** The request idempotency key. */
   idempotencyKey?: string | null
   /** Injectable provider seam for focused tests. */
   provider?: DataProvider
+  priceResolver?: typeof fetchLiveProviderPrice
 }
 
 export interface PurchaseTransaction {
@@ -227,7 +242,10 @@ async function balanceFor(userId: string): Promise<number> {
 }
 
 type ExistingPurchase = Prisma.TransactionGetPayload<{
-  include: { plan: { include: { network: true } } }
+  include: {
+    plan: { include: { network: true } }
+    pricingSnapshot: true
+  }
 }>
 
 async function processExistingPurchase(
@@ -235,6 +253,24 @@ async function processExistingPurchase(
   input: PurchaseInput,
   provider: DataProvider
 ): Promise<PurchaseResult> {
+  if (
+    !transaction.plan ||
+    transaction.phone !== input.phone ||
+    transaction.plan.network.name.toLowerCase() !==
+      input.network.trim().toLowerCase() ||
+    (input.type &&
+      transaction.plan.gb.toLowerCase() !==
+        input.type.split(' - ')[0]?.trim().toLowerCase()) ||
+    (input.dataType &&
+      transaction.plan.type.toLowerCase() !== input.dataType.trim().toLowerCase()) ||
+    (input.planId && transaction.planId !== input.planId)
+  ) {
+    throw new PurchaseError(
+      'invalid-idempotency-key',
+      'This idempotency key was already used for a different purchase.',
+      409
+    )
+  }
   const balance = await balanceFor(input.userId)
   if (transaction.status === 'Successful') {
     return {
@@ -259,6 +295,17 @@ async function processExistingPurchase(
     !transaction.planId ||
     !transaction.plan
   ) {
+    return {
+      transaction: present(transaction),
+      newBalance: balance,
+      replayed: true,
+      completedNow: false,
+      pending: true,
+      providerId: transaction.providerId,
+      cost: transaction.providerCost,
+    }
+  }
+  if (!transaction.pricingSnapshot) {
     return {
       transaction: present(transaction),
       newBalance: balance,
@@ -319,19 +366,77 @@ async function settleProcessingPurchase(input: {
   transaction: ExistingPurchase
   providerReference: string | null
   replayed: boolean
+  actualCost?: number
+  actualFee?: number
 }): Promise<PurchaseResult> {
-  const settled = await prisma.transaction.updateMany({
-    where: { id: input.transaction.id, status: 'Processing' },
-    data: {
-      status: 'Successful',
-      providerReference: input.providerReference,
-    },
+  const settled = await prisma.$transaction(async (tx) => {
+    const updated = await tx.transaction.updateMany({
+      where: { id: input.transaction.id, status: 'Processing' },
+      data: {
+        status: 'Successful',
+        providerReference: input.providerReference,
+      },
+    })
+    if (updated.count !== 1) return false
+
+    const snapshot = await tx.transactionPricingSnapshot.findUnique({
+      where: { transactionId: input.transaction.id },
+    })
+    if (!snapshot) return true
+
+    const revenue = Math.abs(input.transaction.amount)
+    await tx.financialLedgerEntry.create({
+      data: {
+        transactionId: input.transaction.id,
+        category: 'customer_revenue',
+        amount: revenue,
+        reference: input.transaction.ref,
+      },
+    })
+    const actualValuesValid =
+      Number.isSafeInteger(input.actualCost) &&
+      (input.actualCost as number) >= 0 &&
+      Number.isSafeInteger(input.actualFee) &&
+      (input.actualFee as number) >= 0
+    if (actualValuesValid) {
+      const actualCost = input.actualCost as number
+      const actualFees = (input.actualFee as number) + snapshot.transactionFee
+      const realizedGrossProfit = revenue - actualCost
+      const realizedNetContribution = realizedGrossProfit - actualFees
+      await tx.transactionPricingSnapshot.update({
+        where: { id: snapshot.id },
+        data: {
+          actualProviderCost: actualCost,
+          actualTransactionFees: actualFees,
+          realizedGrossProfit,
+          realizedNetContribution,
+          reconciledAt: new Date(),
+        },
+      })
+      await tx.financialLedgerEntry.createMany({
+        data: [
+          {
+            transactionId: input.transaction.id,
+            category: 'provider_cost',
+            amount: -actualCost,
+            reference: input.transaction.ref,
+          },
+          {
+            transactionId: input.transaction.id,
+            category: 'transaction_fee',
+            amount: -actualFees,
+            reference: input.transaction.ref,
+          },
+        ],
+      })
+    }
+    return true
   })
   const result = await currentResult(
     input.transaction.id,
     input.transaction.userId,
     input.replayed,
-    settled.count === 1
+    settled
   )
   if (result.transaction.status !== 'Successful' && !result.pending) {
     throw new Error('Provider confirmed delivery after the order was closed.')
@@ -359,6 +464,15 @@ async function refundDefinitivelyFailedPurchase(input: {
     await tx.user.update({
       where: { id: input.transaction.userId },
       data: { balance: { increment: amount } },
+    })
+    await tx.financialLedgerEntry.create({
+      data: {
+        transactionId: input.transaction.id,
+        category: 'refund',
+        amount,
+        reference: input.transaction.ref,
+        metadata: { providerReference: input.providerReference },
+      },
     })
     await reverseReferralForPurchase(tx, input.transaction.ref)
     return true
@@ -411,6 +525,8 @@ async function attemptDelivery(input: {
         transaction,
         providerReference,
         replayed: input.replayed,
+        actualCost: verification.actualCost,
+        actualFee: verification.actualFee,
       })
     }
     if (verification.outcome === 'failed') {
@@ -443,6 +559,8 @@ async function attemptDelivery(input: {
         transaction,
         providerReference,
         replayed: input.replayed,
+        actualCost: verification.actualCost,
+        actualFee: verification.actualFee,
       })
     }
     if (verification.outcome === 'failed') {
@@ -460,7 +578,8 @@ async function attemptDelivery(input: {
     providerInput(
       input.plan,
       transaction.phone,
-      Math.abs(transaction.amount),
+      (transaction.pricingSnapshot?.providerCost ?? 0) +
+        (transaction.pricingSnapshot?.providerFee ?? 0),
       transaction.ref
     )
   )
@@ -495,6 +614,8 @@ async function attemptDelivery(input: {
         transaction,
         providerReference,
         replayed: input.replayed,
+        actualCost: verification.actualCost ?? purchase.actualCost,
+        actualFee: verification.actualFee ?? purchase.actualFee,
       })
     }
     if (verification.outcome === 'failed') {
@@ -519,6 +640,8 @@ async function attemptDelivery(input: {
         transaction,
         providerReference,
         replayed: input.replayed,
+        actualCost: verification.actualCost ?? purchase.actualCost,
+        actualFee: verification.actualFee ?? purchase.actualFee,
       })
     }
     if (verification.outcome === 'failed') {
@@ -536,6 +659,8 @@ async function attemptDelivery(input: {
     transaction,
     providerReference,
     replayed: input.replayed,
+    actualCost: purchase.actualCost,
+    actualFee: purchase.actualFee,
   })
 }
 
@@ -552,7 +677,10 @@ export async function purchaseDataBundle(
   if (key) {
     const existing = await prisma.transaction.findUnique({
       where: { idempotencyKey: key },
-      include: { plan: { include: { network: true } } },
+      include: {
+        plan: { include: { network: true } },
+        pricingSnapshot: true,
+      },
     })
     if (existing) {
       return await processExistingPurchase(existing, input, provider)
@@ -567,16 +695,6 @@ export async function purchaseDataBundle(
     throw new PurchaseError('kyc-unverified', 'KYC verification is required before purchasing.', 403)
   }
 
-  const plan = await resolveBundle({
-    network: input.network,
-    type: input.type,
-    dataType: input.dataType,
-    planId: input.planId,
-  })
-  if (!plan || plan.price <= 0) {
-    throw new PurchaseError('bundle-unavailable', 'This bundle is not available.', 400)
-  }
-
   if (
     provider === defaultDataProvider &&
     process.env.NODE_ENV === 'production' &&
@@ -589,36 +707,86 @@ export async function purchaseDataBundle(
     )
   }
 
-  const bundle = await provider.resolveBundle({
-    network: plan.network.name,
-    planType: plan.type,
-    planGb: plan.gb,
-    planDays: plan.days,
-    planId: plan.id,
-  })
-  if (!bundle.available || bundle.planId !== plan.id) {
-    throw new PurchaseError(
-      'provider-unavailable',
-      bundle.reason ?? 'Data delivery is temporarily unavailable.',
-      503
-    )
+  let priced: Awaited<ReturnType<typeof getQuoteForPurchase>>
+  try {
+    priced = await getQuoteForPurchase({
+      quoteId: input.quoteId,
+      userId: input.userId,
+      priceResolver: input.priceResolver,
+    })
+  } catch (error) {
+    if (error instanceof PricingError) {
+      if (error.reason === 'price-changed') {
+        throw new PurchaseError(
+          'price-changed',
+          error.message,
+          error.status,
+          error.currentQuote
+        )
+      }
+      if (error.reason === 'plan-unavailable') {
+        throw new PurchaseError('bundle-unavailable', error.message, error.status)
+      }
+      if (
+        error.reason === 'quote-expired' ||
+        error.reason === 'quote-not-found'
+      ) {
+        throw new PurchaseError('price-changed', error.message, error.status)
+      }
+      throw new PurchaseError('provider-unavailable', error.message, error.status)
+    }
+    throw error
   }
-  if (bundle.price !== plan.price) {
+
+  const plan = priced.calculated.plan
+  const requestedType = input.type.trim().toLowerCase()
+  const allowedTypes = new Set([
+    plan.id.toLowerCase(),
+    plan.gb.toLowerCase(),
+    `${plan.gb} - ${plan.days}`.toLowerCase(),
+    `${plan.type} ${plan.gb} - ${plan.days}`.toLowerCase(),
+  ])
+  if (
+    (input.planId && input.planId !== plan.id) ||
+    input.network.trim().toLowerCase() !== plan.network.name.toLowerCase() ||
+    !allowedTypes.has(requestedType) ||
+    (input.dataType &&
+      input.dataType.trim().toLowerCase() !== plan.type.toLowerCase())
+  ) {
     throw new PurchaseError(
-      'price-changed',
-      'The bundle price has changed. Refresh the catalogue and try again.',
+      'bundle-unavailable',
+      'The selected product does not match the price quote.',
       409
     )
   }
 
-  const routing = await selectProviderForPlan({ planId: plan.id, sellPrice: plan.price })
   const ref = generateReference()
 
   try {
     const reserved = await prisma.$transaction(async (tx) => {
+      const quoteClaim = await tx.priceQuote.updateMany({
+        where: {
+          id: priced.quote.id,
+          userId: input.userId,
+          status: 'Quoted',
+          expiresAt: { gt: new Date() },
+        },
+        data: { status: 'Consumed' },
+      })
+      if (quoteClaim.count !== 1) {
+        throw new PurchaseError(
+          'price-changed',
+          'This quote is no longer available. Request and confirm a new price.',
+          409
+        )
+      }
+
       const deducted = await tx.user.updateMany({
-        where: { id: input.userId, balance: { gte: plan.price } },
-        data: { balance: { decrement: plan.price } },
+        where: {
+          id: input.userId,
+          balance: { gte: priced.quote.sellingPrice },
+        },
+        data: { balance: { decrement: priced.quote.sellingPrice } },
       })
       if (deducted.count === 0) {
         throw new PurchaseError(
@@ -633,18 +801,50 @@ export async function purchaseDataBundle(
           userId: input.userId,
           title: 'Data Purchase',
           subtitle: `${plan.network.name} ${plan.gb} - ${plan.days}`,
-          amount: -plan.price,
+          amount: -priced.quote.sellingPrice,
           status: 'Pending',
           phone: input.phone,
           ref,
           typeKey: 'd',
           date: new Date(),
           idempotencyKey: key,
-          providerId: routing.providerId,
-          providerCost: routing.cost,
+          providerId: priced.quote.providerId,
+          providerCost: priced.quote.providerCost,
           planId: plan.id,
         },
-        include: { plan: { include: { network: true } } },
+        include: {
+          plan: { include: { network: true } },
+          pricingSnapshot: true,
+        },
+      })
+      await tx.transactionPricingSnapshot.create({
+        data: {
+          transactionId: transaction.id,
+          quoteId: priced.quote.id,
+          planId: plan.id,
+          providerId: priced.quote.providerId,
+          pricingRuleId: priced.quote.pricingRuleId,
+          providerCost: priced.quote.providerCost,
+          providerFee: priced.quote.providerFee,
+          transactionFee: priced.quote.transactionFee,
+          configuredProfit: priced.quote.configuredProfit,
+          profitType: priced.quote.profitType,
+          percentageBps: priced.quote.percentageBps,
+          minimumProfit: priced.quote.minimumProfit,
+          sellingPrice: priced.quote.sellingPrice,
+          expectedGrossProfit:
+            priced.quote.sellingPrice - priced.quote.providerCost,
+          expectedNetContribution:
+            priced.quote.sellingPrice -
+            priced.quote.providerCost -
+            priced.quote.providerFee -
+            priced.quote.transactionFee,
+          providerVerifiedAt: priced.live.verifiedAt,
+        },
+      })
+      await tx.priceQuote.update({
+        where: { id: priced.quote.id },
+        data: { transactionId: transaction.id },
       })
       const updated = await tx.user.findUnique({
         where: { id: input.userId },
@@ -654,7 +854,12 @@ export async function purchaseDataBundle(
     })
 
     const result = await attemptDelivery({
-      transaction: reserved.transaction,
+      transaction: {
+        ...reserved.transaction,
+        pricingSnapshot: await prisma.transactionPricingSnapshot.findUnique({
+          where: { transactionId: reserved.transaction.id },
+        }),
+      },
       plan,
       provider,
       replayed: false,
@@ -664,7 +869,10 @@ export async function purchaseDataBundle(
     if (isUniqueViolation(error) && key) {
       const existing = await prisma.transaction.findUnique({
         where: { idempotencyKey: key },
-        include: { plan: { include: { network: true } } },
+        include: {
+          plan: { include: { network: true } },
+          pricingSnapshot: true,
+        },
       })
       if (existing) {
         return await processExistingPurchase(existing, input, provider)
@@ -683,7 +891,10 @@ export async function reconcilePendingPurchase(
 ): Promise<PurchaseResult> {
   const transaction = await prisma.transaction.findUnique({
     where: { ref: reference },
-    include: { plan: { include: { network: true } } },
+    include: {
+      plan: { include: { network: true } },
+      pricingSnapshot: true,
+    },
   })
   if (!transaction || transaction.userId !== userId || transaction.typeKey !== 'd') {
     throw new PurchaseError('order-not-found', 'Pending order not found.', 404)
@@ -695,6 +906,7 @@ export async function reconcilePendingPurchase(
       network: transaction.plan?.network.name ?? '',
       type: '',
       phone: transaction.phone,
+      quoteId: '',
       provider,
     },
     provider
