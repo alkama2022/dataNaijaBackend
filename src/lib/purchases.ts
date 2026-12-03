@@ -63,6 +63,9 @@ export interface PurchaseInput {
   phone: string
   /** The request idempotency key. */
   idempotencyKey?: string | null
+  /** Internal metadata used by the server-side Auto-Buy scheduler. */
+  autoBuyScheduleId?: string | null
+  transactionRef?: string | null
   /** Injectable provider seam for focused tests. */
   provider?: DataProvider
   priceResolver?: typeof fetchLiveProviderPrice
@@ -760,7 +763,7 @@ export async function purchaseDataBundle(
     )
   }
 
-  const ref = generateReference()
+  const ref = input.transactionRef?.trim() || generateReference()
 
   try {
     const reserved = await prisma.$transaction(async (tx) => {
@@ -799,7 +802,9 @@ export async function purchaseDataBundle(
       const transaction = await tx.transaction.create({
         data: {
           userId: input.userId,
-          title: 'Data Purchase',
+          title: input.autoBuyScheduleId
+            ? 'Auto-Buy Data Purchase'
+            : 'Data Purchase',
           subtitle: `${plan.network.name} ${plan.gb} - ${plan.days}`,
           amount: -priced.quote.sellingPrice,
           status: 'Pending',
@@ -808,6 +813,7 @@ export async function purchaseDataBundle(
           typeKey: 'd',
           date: new Date(),
           idempotencyKey: key,
+          autoBuyScheduleId: input.autoBuyScheduleId ?? null,
           providerId: priced.quote.providerId,
           providerCost: priced.quote.providerCost,
           planId: plan.id,

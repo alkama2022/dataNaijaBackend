@@ -55,6 +55,7 @@ function adminRecord(overrides: Partial<User> = {}): User {
     isSuspended: false,
     role: 'User',
     tokenVersion: 0,
+    pinHash: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
