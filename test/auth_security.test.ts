@@ -124,7 +124,7 @@ describe('PIN enforcement on purchases', () => {
   }
 
   test('a customer without a PIN can purchase', async () => {
-    const user = await createUser({ phone: '08022222221', balance: 5000 })
+    const user = await createUser({ phone: '08022222221', balance: 5000, kycVerified: true })
     const response = await purchase(
       jsonRequest('POST', `${BASE}/api/purchase`, payload, await bearer(user.id, user.phone))
     )
@@ -134,7 +134,7 @@ describe('PIN enforcement on purchases', () => {
   })
 
   test('a customer with a PIN cannot purchase without the header', async () => {
-    const user = await createUser({ phone: '08022222222', balance: 5000 })
+    const user = await createUser({ phone: '08022222222', balance: 5000, kycVerified: true })
     await setPin(
       jsonRequest('POST', `${BASE}/api/auth/pin`, { pin: '123456' }, await bearer(user.id, user.phone))
     )
@@ -151,7 +151,7 @@ describe('PIN enforcement on purchases', () => {
   })
 
   test('a wrong PIN is refused and nothing is debited', async () => {
-    const user = await createUser({ phone: '08022222223', balance: 5000 })
+    const user = await createUser({ phone: '08022222223', balance: 5000, kycVerified: true })
     await setPin(
       jsonRequest('POST', `${BASE}/api/auth/pin`, { pin: '123456' }, await bearer(user.id, user.phone))
     )
@@ -170,7 +170,7 @@ describe('PIN enforcement on purchases', () => {
   })
 
   test('the correct PIN lets the purchase through', async () => {
-    const user = await createUser({ phone: '08022222224', balance: 5000 })
+    const user = await createUser({ phone: '08022222224', balance: 5000, kycVerified: true })
     await setPin(
       jsonRequest('POST', `${BASE}/api/auth/pin`, { pin: '123456' }, await bearer(user.id, user.phone))
     )
