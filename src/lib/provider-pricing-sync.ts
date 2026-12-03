@@ -211,7 +211,7 @@ export async function syncProviderPrices(options?: {
     const status =
       failed === 0 ? 'Successful' : succeeded === 0 ? 'Failed' : 'Partial'
     const message = failures.length
-      ? [...new Set(failures)].slice(0, 3).join('; ')
+      ? Array.from(new Set(failures)).slice(0, 3).join('; ')
       : null
     await prisma.$transaction([
       prisma.provider.update({

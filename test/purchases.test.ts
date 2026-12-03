@@ -11,7 +11,9 @@ import {
   generateReference,
   purchaseDataBundle,
   resolveBundle,
+  type PurchaseInput,
 } from '@/lib/purchases'
+import { createCustomerPriceQuote } from '@/lib/pricing'
 import type { DataProvider } from '@/lib/auto_buy/provider'
 import { POST as purchase } from '@/app/api/purchase/route'
 import { POST as reconcilePurchase } from '@/app/api/purchase/reconcile/route'
@@ -23,13 +25,103 @@ const BASE = 'http://localhost:3000'
 
 beforeEach(async () => {
   await freshDatabase()
+  process.env.DATA_PROVIDER_NAME = 'test-supplier'
+  const provider = await prisma.provider.create({
+    data: {
+      name: process.env.DATA_PROVIDER_NAME,
+      adapterKey: 'generic-http-v1',
+      isActive: true,
+    },
+  })
+  await prisma.pricingRule.create({
+    data: {
+      scope: 'GLOBAL',
+      scopeKey: 'global',
+      fixedProfit: 30,
+      minimumProfit: 30,
+    },
+  })
+  const plans = await prisma.dataPlan.findMany()
+  for (const plan of plans) {
+    await prisma.providerPlanCost.create({
+      data: {
+        providerId: provider.id,
+        planId: plan.id,
+        cost: plan.price - 30,
+        fee: 0,
+        source: 'live',
+        availability: 'available',
+        lastVerifiedAt: new Date(),
+      },
+    })
+  }
 })
 
-describe('the price comes from the catalogue', () => {
+async function purchaseWithQuote(
+  input: Omit<PurchaseInput, 'quoteId' | 'priceResolver'>
+) {
+  const plans = await prisma.dataPlan.findMany({
+    where: { network: { name: input.network } },
+    include: { network: true },
+  })
+  const wanted = input.type.trim().toLowerCase()
+  const plan =
+    (input.planId
+      ? plans.find((candidate) => candidate.id === input.planId)
+      : plans.find(
+          (candidate) =>
+            (!input.dataType ||
+              candidate.type.toLowerCase() ===
+                input.dataType.trim().toLowerCase()) &&
+            [
+              candidate.gb.toLowerCase(),
+              `${candidate.gb} - ${candidate.days}`.toLowerCase(),
+              `${candidate.type} ${candidate.gb} - ${candidate.days}`.toLowerCase(),
+            ].includes(wanted)
+        )) ?? plans[0]
+  if (!plan) throw new Error('Purchase test plan was not seeded.')
+
+  const { quote } = await createCustomerPriceQuote({
+    userId: input.userId,
+    planId: plan.id,
+  })
+  await prisma.user.update({
+    where: { id: input.userId },
+    data: { kycVerified: true },
+  })
+
+  return await purchaseDataBundle({
+    ...input,
+    quoteId: quote.id,
+    priceResolver: async (bundle) => {
+      const current = await prisma.providerPlanCost.findUnique({
+        where: {
+          providerId_planId: {
+            providerId: quote.providerId,
+            planId: bundle.planId!,
+          },
+        },
+      })
+      if (!current) throw new Error('Purchase test provider cost is missing.')
+      return {
+        available: true,
+        providerCost: current.cost,
+        fee: current.fee,
+        currency: 'NGN',
+        planId: bundle.planId!,
+        verifiedAt: new Date(),
+        responseMs: 1,
+        error: null,
+      }
+    },
+  })
+}
+
+describe('quotes determine the purchase price', () => {
   test('the price the client sends is ignored', async () => {
     const user = await createUser({ balance: 5000 })
 
-    await purchaseDataBundle({
+    await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -62,17 +154,17 @@ describe('the price comes from the catalogue', () => {
       )
     )
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(400)
     const body = await response.json()
-    expect(body.transaction.amount).toBe(-300)
-    expect(body.newBalance).toBe(4700)
+    expect(body.details.quoteId).toBeDefined()
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(5000)
   })
 
   test('a bundle that is not in the catalogue is refused', async () => {
     const user = await createUser({ balance: 5000 })
 
     await expect(
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '99GB',
@@ -93,7 +185,7 @@ describe('the price comes from the catalogue', () => {
 
     const user = await createUser({ balance: 5000 })
     await expect(
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -126,14 +218,14 @@ describe('the wallet never goes negative', () => {
     const user = await createUser({ balance: 500 })
 
     const results = await Promise.allSettled([
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
         dataType: 'SME',
         phone: '08012345678',
       }),
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -162,7 +254,7 @@ describe('the wallet never goes negative', () => {
 
     await Promise.allSettled(
       Array.from({ length: 5 }, () =>
-        purchaseDataBundle({
+        purchaseWithQuote({
           userId: user.id,
           network: 'MTN',
           type: '1GB - 30 Days',
@@ -186,7 +278,7 @@ describe('the wallet never goes negative', () => {
     const user = await createUser({ balance: 100 })
 
     await expect(
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -215,14 +307,14 @@ describe('the reference never collides', () => {
     const user = await createUser({ balance: 5000 })
 
     const results = await Promise.all([
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
         dataType: 'SME',
         phone: '08012345678',
       }),
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -266,7 +358,7 @@ describe('a repeated request is not charged twice', () => {
     )
 
     expect(response.status).toBe(200)
-    expect((await response.json()).transaction.status).toBe('Successful')
+    expect((await response.json()).transaction.status).toBe('Pending')
     expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
     expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
   })
@@ -287,7 +379,7 @@ describe('a repeated request is not charged twice', () => {
       verifyDelivery: async () => ({ success: false }),
     }
 
-    const pending = await purchaseDataBundle({
+    const pending = await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -312,7 +404,7 @@ describe('a repeated request is not charged twice', () => {
       purchase: async (input) => ({ success: true, reference: `provider-${input.clientRef}` }),
       verifyDelivery: async () => ({ success: true }),
     }
-    const settled = await purchaseDataBundle({
+    const settled = await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -349,7 +441,7 @@ describe('a repeated request is not charged twice', () => {
       }),
     }
 
-    const result = await purchaseDataBundle({
+    const result = await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -394,7 +486,7 @@ describe('a repeated request is not charged twice', () => {
       verifyDelivery: async () => ({ success: true }),
     }
 
-    const pendingPurchase = purchaseDataBundle({
+    const pendingPurchase = purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -418,20 +510,15 @@ describe('a repeated request is not charged twice', () => {
     expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
   })
 
-  test('provider price mismatch is rejected before reserving funds', async () => {
+  test('supplier repricing is rejected before reserving funds', async () => {
     const user = await createUser({ balance: 5000, kycVerified: true })
     const plan = await prisma.dataPlan.findFirst({
       where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
     })
-    const provider: DataProvider = {
-      resolveBundle: async () => ({
-        price: 301,
-        available: true,
-        planId: plan!.id,
-        reason: null,
-      }),
-      purchase: async () => ({ success: true }),
-    }
+    const { quote } = await createCustomerPriceQuote({
+      userId: user.id,
+      planId: plan!.id,
+    })
 
     await expect(
       purchaseDataBundle({
@@ -441,7 +528,17 @@ describe('a repeated request is not charged twice', () => {
         dataType: 'SME',
         planId: plan!.id,
         phone: '08012345678',
-        provider,
+        quoteId: quote.id,
+        priceResolver: async (bundle) => ({
+          available: true,
+          providerCost: 271,
+          fee: 0,
+          currency: 'NGN',
+          planId: bundle.planId!,
+          verifiedAt: new Date(),
+          responseMs: 1,
+          error: null,
+        }),
       })
     ).rejects.toMatchObject({ reason: 'price-changed', status: 409 })
 
@@ -452,7 +549,7 @@ describe('a repeated request is not charged twice', () => {
   test('the same idempotency key returns the first purchase', async () => {
     const user = await createUser({ balance: 5000 })
 
-    const first = await purchaseDataBundle({
+    const first = await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -460,7 +557,7 @@ describe('a repeated request is not charged twice', () => {
       phone: '08012345678',
       idempotencyKey: 'order-123',
     })
-    const second = await purchaseDataBundle({
+    const second = await purchaseWithQuote({
       userId: user.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -487,7 +584,7 @@ describe('a repeated request is not charged twice', () => {
     const user = await createUser({ balance: 5000 })
 
     const results = await Promise.all([
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -495,7 +592,7 @@ describe('a repeated request is not charged twice', () => {
         phone: '08012345678',
         idempotencyKey: 'order-456',
       }),
-      purchaseDataBundle({
+      purchaseWithQuote({
         userId: user.id,
         network: 'MTN',
         type: '1GB - 30 Days',
@@ -518,7 +615,7 @@ describe('a repeated request is not charged twice', () => {
     const first = await createUser({ id: 'u1', phone: '08011111111' })
     const second = await createUser({ id: 'u2', phone: '08022222222' })
 
-    await purchaseDataBundle({
+    await purchaseWithQuote({
       userId: first.id,
       network: 'MTN',
       type: '1GB - 30 Days',
@@ -526,7 +623,7 @@ describe('a repeated request is not charged twice', () => {
       phone: '08011111111',
       idempotencyKey: 'shared-key',
     })
-    await purchaseDataBundle({
+    await purchaseWithQuote({
       userId: second.id,
       network: 'MTN',
       type: '1GB - 30 Days',
