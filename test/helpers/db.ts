@@ -9,6 +9,7 @@ import { prisma } from '@/lib/prisma'
 
 /** Removes every row from the tables the tests use. */
 export async function resetDatabase(): Promise<void> {
+  await prisma.passwordReset.deleteMany()
   await prisma.walletPayment.deleteMany()
   await prisma.rateLimitBucket.deleteMany()
   await prisma.referralReward.deleteMany()

@@ -151,3 +151,45 @@ export const autoBuyUpdateSchema = z.object({
   // Required when a paused rule is re-activated.
   consent: z.boolean().optional(),
 })
+
+// ── Account security (PIN, password, profile) ──────────────────────
+
+/** A 6-digit transaction PIN. */
+export const transactionPinSchema = z
+  .string()
+  .regex(/^\d{6}$/, 'PIN must be exactly 6 digits')
+
+/** Set or change the transaction PIN. `currentPin` is required when one exists. */
+export const pinSetSchema = z.object({
+  pin: transactionPinSchema,
+  currentPin: transactionPinSchema.optional(),
+})
+
+/** Change the password while signed in. */
+export const passwordChangeSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z.string().min(6, 'Password must be at least 6 characters'),
+})
+
+/** Request a password-reset OTP by phone. */
+export const passwordForgotSchema = z.object({
+  phone: phoneSchema,
+})
+
+/** Complete a password reset with the OTP that was sent. */
+export const passwordResetSchema = z.object({
+  phone: phoneSchema,
+  otp: transactionPinSchema,
+  newPassword: z.string().min(6, 'Password must be at least 6 characters'),
+})
+
+/** Update the customer's own profile. */
+export const profileUpdateSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name is required').optional(),
+  email: z
+    .string()
+    .trim()
+    .email('Invalid email address')
+    .nullable()
+    .optional(),
+})

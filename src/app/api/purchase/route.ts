@@ -4,6 +4,7 @@ import { purchaseSchema } from '@/lib/validators'
 import { PurchaseError, purchaseDataBundle } from '@/lib/purchases'
 import { creditReferralForPurchase } from '@/lib/referrals'
 import { consume } from '@/lib/rate-limit'
+import { verifyTransactionPin } from '@/lib/pin'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 import { writeAuditLog } from '@/lib/audit'
@@ -42,6 +43,24 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Too many purchase attempts. Please try again later.' },
         { status: 429, headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) } }
+      )
+    }
+
+    // Spending requires the transaction PIN once the customer has set
+    // one. Wallet funding deliberately stays PIN-free.
+    const pinCheck = await verifyTransactionPin(
+      userId,
+      request.headers.get('x-transaction-pin')
+    )
+    if (!pinCheck.ok) {
+      return NextResponse.json(
+        { error: pinCheck.error },
+        {
+          status: pinCheck.status,
+          ...(pinCheck.retryAfterMs
+            ? { headers: { 'Retry-After': String(Math.ceil(pinCheck.retryAfterMs / 1000)) } }
+            : {}),
+        }
       )
     }
 

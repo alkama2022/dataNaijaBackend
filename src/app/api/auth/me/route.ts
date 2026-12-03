@@ -25,15 +25,21 @@ export const GET = withLogging(async function GET(request: NextRequest) {
         fingerprintEnabled: true,
         balanceHidden: true,
         referralBonus: true,
+        referralCode: true,
         role: true,
         isSuspended: true,
+        pinHash: true,
       },
     })
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    return NextResponse.json({ user })
+    // pinSet tells the Flutter app whether the customer must enter a
+    // transaction PIN before spending. The hash itself never leaves.
+    const { pinHash, ...userFields } = user
+
+    return NextResponse.json({ user: { ...userFields, pinSet: pinHash != null } })
   } catch (error) {
     logger.error({ requestId: 'unknown', event: 'auth.me.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

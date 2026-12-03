@@ -88,6 +88,8 @@ The API will be available at `http://localhost:3000/api/...`
 | `MONNIFY_BASE_URL` | No | Monnify API base URL (`https://api.monnify.com/api/v1` for production; `https://sandbox.monnify.com/api/v1` for testing). The current backend does not yet process payments through Monnify. |
 | `DATA_PROVIDER_BASE_URL` | For live data delivery | HTTPS base URL for the supplier adapter in production |
 | `DATA_PROVIDER_API_KEY` | For live data delivery | Bearer key for the supplier adapter |
+| `SMS_PROVIDER_BASE_URL` | For OTP resets | SMS gateway base URL (POST `{to, message}`); password-reset flow fails closed in production when unset |
+| `SMS_PROVIDER_API_KEY` | For OTP resets | Bearer API key for the SMS gateway |
 
 ## API Endpoints
 
@@ -97,9 +99,17 @@ All authenticated endpoints require `Authorization: Bearer <token>`.
 |---|---|---|---|
 | POST | `/api/auth/signin` | Phone + password login | No |
 | POST | `/api/auth/signup` | Register new account | No |
+| POST | `/api/auth/logout` | Invalidate the current session | Yes |
+| GET | `/api/auth/me` | Current user profile, `referralCode`, `pinSet` | Yes |
+| POST | `/api/auth/pin` | Set / change the transaction PIN (6 digits) | Yes |
+| DELETE | `/api/auth/pin` | Clear the transaction PIN (`currentPin` required) | Yes |
+| POST | `/api/auth/password` | Change password (invalidates all sessions) | Yes |
+| POST | `/api/auth/password/forgot` | Request a password-reset OTP by phone | No |
+| POST | `/api/auth/password/reset` | Reset the password with the OTP | No |
+| PATCH | `/api/auth/profile` | Update own `fullName` / `email` | Yes |
 | GET | `/api/networks` | List active networks | No |
 | GET | `/api/data-plans?network=MTN&type=SME` | List data plans | No |
-| POST | `/api/purchase` | Purchase data bundle | Yes |
+| POST | `/api/purchase` | Purchase data bundle (`X-Transaction-Pin` header required when a PIN is set) | Yes |
 | POST | `/api/purchase/reconcile` | Recheck a pending data order by transaction reference | Yes |
 | GET | `/api/wallet/balance` | Current balance | Yes |
 | POST | `/api/wallet/fund` | Initialize Paystack wallet funding (local simulation outside production only) | Yes |
@@ -445,5 +455,6 @@ Point the tests at your own database with `DATABASE_URL`.
 - The admin panel does not route purchases through the providers yet, does
   not pay the referral commission out yet, and has no live provider health
   checks. Each of those says so on the screen.
-#   d a t a N a i j a B a c k e n d  
+#   d a t a N a i j a B a c k e n d 
+ 
  
