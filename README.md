@@ -68,9 +68,29 @@ npm run db:push
 npm run dev
 ```
 
-For an existing deployment, run `npm run db:push` after updating the code. This
-adds the nullable `ReferralReward.reversedAt` field used to record referral
-reward reversals without deleting their ledger entries.
+The build command generates Prisma Client but does not change the database.
+After deploying a schema change, apply the schema to the configured PostgreSQL
+database before using routes or admin pages that query the new fields/tables.
+This project has an existing database baseline created with `prisma db push`;
+do not use `prisma migrate deploy` until that baseline has been formally
+baselined in Prisma Migrate.
+
+### Applying the dynamic-pricing schema on Render
+
+The Prices and Providers admin pages now use provider price freshness/status
+columns and the pricing-rule, quote, price-history, synchronization, snapshot,
+and financial-ledger tables. If these pages return a server error after a code
+deploy, the Render database is likely still on the previous schema.
+
+1. In the Render dashboard, open the backend service and use its Shell with the
+   deployed release selected.
+2. Run `npx prisma db push` once. Do **not** add `--accept-data-loss`.
+3. Confirm Prisma reports the schema is in sync, then reload `/admin/prices`
+   and `/admin/providers`.
+
+The command uses the service's `DATABASE_URL`. Do not paste that URL into logs,
+chat, or source files. If Prisma reports that changes would cause data loss,
+stop and inspect the proposed changes instead of forcing the push.
 
 The API will be available at `http://localhost:3000/api/...`
 
@@ -88,6 +108,10 @@ The API will be available at `http://localhost:3000/api/...`
 | `MONNIFY_BASE_URL` | No | Monnify API base URL (`https://api.monnify.com/api/v1` for production; `https://sandbox.monnify.com/api/v1` for testing). The current backend does not yet process payments through Monnify. |
 | `DATA_PROVIDER_BASE_URL` | For live data delivery | HTTPS base URL for the supplier adapter in production |
 | `DATA_PROVIDER_API_KEY` | For live data delivery | Bearer key for the supplier adapter |
+| `DATA_PROVIDER_NAME` | For live pricing | Stable provider name associated with the configured generic supplier |
+| `DATA_PROVIDER_SYNC_MAX_REQUESTS` | No | Maximum active plans checked by each scheduled price sync (default 25, capped at 250) |
+| `DATA_PROVIDER_RESOLVE_PATH` | No | Supplier endpoint returning the normalized verified-price contract |
+| `CRON_SECRET` | For price sync | Authorizes `POST /api/pricing/sync` |
 | `SMS_PROVIDER_BASE_URL` | For OTP resets | SMS gateway base URL (POST `{to, message}`); password-reset flow fails closed in production when unset |
 | `SMS_PROVIDER_API_KEY` | For OTP resets | Bearer API key for the SMS gateway |
 
