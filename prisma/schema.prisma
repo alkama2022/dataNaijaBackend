@@ -48,6 +48,35 @@ model User {
   priceQuotes        PriceQuote[]
 }
 
+// Preserve the existing, unkeyed user snapshot table without exposing it in
+// Prisma Client or allowing schema pushes to remove its rows.
+model LegacyUserSnapshot {
+  id                 String?   @db.Text
+  phone              String?   @db.Text
+  adminUsername      String?   @db.Text
+  email              String?   @db.Text
+  passwordHash       String?   @db.Text
+  fullName           String?   @db.Text
+  balance            Int?
+  kycVerified        Boolean?
+  kycType            String?   @db.Text
+  kycId              String?   @db.Text
+  fingerprintEnabled Boolean?
+  balanceHidden      Boolean?
+  referralCode       String?   @db.Text
+  referredBy         String?   @db.Text
+  referralBonus      Int?
+  isAdmin            Boolean?
+  isSuspended        Boolean?
+  role               String?   @db.Text
+  tokenVersion       Int?
+  createdAt          DateTime? @db.Timestamp(3)
+  updatedAt          DateTime? @db.Timestamp(3)
+
+  @@ignore
+  @@map("BackupUser_20260101")
+}
+
 model Transaction {
   id                String   @id @default(uuid())
   userId            String
