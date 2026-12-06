@@ -29,7 +29,11 @@ export const GET = withLogging(async function GET(request: NextRequest) {
         return left.price - right.price
       })
 
-    return NextResponse.json(plans)
+    return NextResponse.json(plans, {
+      headers: {
+        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=180',
+      },
+    })
   } catch (error) {
     logger.error({ requestId: 'unknown', event: 'data-plans.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

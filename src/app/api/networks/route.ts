@@ -16,7 +16,11 @@ export const GET = withLogging(async function GET() {
       orderBy: { name: 'asc' },
     })
 
-    return NextResponse.json(networks)
+    return NextResponse.json(networks, {
+      headers: {
+        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+      },
+    })
   } catch (error) {
     logger.error({ requestId: 'unknown', event: 'networks.list.error', error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

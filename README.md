@@ -114,6 +114,7 @@ The API will be available at `http://localhost:3000/api/...`
 | `CRON_SECRET` | For price sync | Authorizes `POST /api/pricing/sync` |
 | `SMS_PROVIDER_BASE_URL` | For OTP resets | SMS gateway base URL (POST `{to, message}`); password-reset flow fails closed in production when unset |
 | `SMS_PROVIDER_API_KEY` | For OTP resets | Bearer API key for the SMS gateway |
+| `MOBILE_ALLOWED_ORIGINS` | For PWA/mobile web | Comma-separated origins allowed to call the API, for example `https://app.example.com` |
 
 ## API Endpoints
 
@@ -133,6 +134,8 @@ All authenticated endpoints require `Authorization: Bearer <token>`.
 | PATCH | `/api/auth/profile` | Update own `fullName` / `email` | Yes |
 | GET | `/api/networks` | List active networks | No |
 | GET | `/api/data-plans?network=MTN&type=SME` | List data plans | No |
+| GET | `/api/mobile/health` | Mobile app database and API health check | No |
+| GET | `/api/mobile/bootstrap` | Compact profile, wallet, catalogue, transactions, alerts and payment methods | Yes |
 | POST | `/api/purchase` | Purchase data bundle (`X-Transaction-Pin` header required when a PIN is set) | Yes |
 | POST | `/api/purchase/reconcile` | Recheck a pending data order by transaction reference | Yes |
 | GET | `/api/wallet/balance` | Current balance | Yes |
