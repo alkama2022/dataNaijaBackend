@@ -13,7 +13,7 @@ import {
   resolveBundle,
   type PurchaseInput,
 } from '@/lib/purchases'
-import { createCustomerPriceQuote } from '@/lib/pricing'
+import { createCustomerPriceQuote, PricingError } from '@/lib/pricing'
 import type { DataProvider } from '@/lib/auto_buy/provider'
 import { POST as purchase } from '@/app/api/purchase/route'
 import { POST as reconcilePurchase } from '@/app/api/purchase/reconcile/route'
@@ -192,7 +192,7 @@ describe('quotes determine the purchase price', () => {
         dataType: 'SME',
         phone: '08012345678',
       })
-    ).rejects.toThrow(PurchaseError)
+    ).rejects.toThrow(PricingError)
 
     const updated = await prisma.user.findUnique({ where: { id: user.id } })
     expect(updated?.balance).toBe(5000)
@@ -357,7 +357,7 @@ describe('a repeated request is not charged twice', () => {
       )
     )
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(202)
     expect((await response.json()).transaction.status).toBe('Pending')
     expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
     expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
@@ -637,7 +637,37 @@ describe('a repeated request is not charged twice', () => {
   })
 
   test('the route honours the Idempotency-Key header', async () => {
-    const user = await createUser({ balance: 5000 })
+    const user = await createUser({ balance: 5000, kycVerified: true })
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { planId?: string }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          available: true,
+          cost: 270,
+          fee: 0,
+          currency: 'NGN',
+          planId: body.planId,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    })
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const { quote } = await createCustomerPriceQuote({
+      userId: user.id,
+      planId: plan!.id,
+    })
+    const body = {
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      price: 300,
+      phone: '08012345678',
+      planId: plan!.id,
+      quoteId: quote.id,
+    }
     const headers = {
       ...(await authHeader(user.id)),
       'idempotency-key': 'mobile-order-1',
@@ -647,7 +677,7 @@ describe('a repeated request is not charged twice', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        { network: 'MTN', type: '1GB - 30 Days', dataType: 'SME', price: 300, phone: '08012345678' },
+        body,
         headers
       )
     )
@@ -655,7 +685,7 @@ describe('a repeated request is not charged twice', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        { network: 'MTN', type: '1GB - 30 Days', dataType: 'SME', price: 300, phone: '08012345678' },
+        body,
         headers
       )
     )

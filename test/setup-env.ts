@@ -14,3 +14,7 @@ process.env.DATABASE_URL =
 
 process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'test-secret'
 process.env.CRON_SECRET = process.env.CRON_SECRET ?? 'test-cron-secret'
+process.env.DATA_PROVIDER_BASE_URL =
+  process.env.DATA_PROVIDER_BASE_URL ?? 'http://provider.test'
+process.env.DATA_PROVIDER_API_KEY =
+  process.env.DATA_PROVIDER_API_KEY ?? 'test-provider-key'

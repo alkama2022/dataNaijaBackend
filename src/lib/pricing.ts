@@ -85,7 +85,7 @@ export function getPriceFreshness(input: {
   if (
     !Number.isFinite(maximumAgeMs) ||
     maximumAgeMs <= 0 ||
-    ageMs < 0 ||
+    ageMs < -60_000 ||
     ageMs >= maximumAgeMs
   ) {
     return 'Stale'
@@ -582,7 +582,7 @@ export async function getQuoteForPurchase(input: {
     const newQuote = await createCustomerPriceQuote({
       userId: input.userId,
       planId: quote.planId,
-      now,
+      now: live.verifiedAt,
     })
     throw new PricingError(
       'price-changed',
