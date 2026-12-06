@@ -5,9 +5,10 @@
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
-    "start": "next start",
+    "start": "prisma migrate deploy && next start",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
+    "migrate:deploy": "prisma migrate deploy",
     "db:seed": "node prisma/seed.mjs",
     "db:studio": "prisma studio",
     "admin:create": "node scripts/create-admin.mjs",
