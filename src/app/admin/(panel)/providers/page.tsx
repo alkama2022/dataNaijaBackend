@@ -12,6 +12,7 @@ import {
   toggleProviderActive,
   toggleProviderOutage,
   recordProviderBalance,
+  addProvider,
 } from '../../actions'
 
 /**
@@ -80,11 +81,23 @@ export default async function AdminProvidersPage({
       />
       <Flash message={searchParams.msg} error={searchParams.error} />
       <Note>
-        Live data delivery uses the configured DATA_PROVIDER adapter. This page
-        ranks registered provider costs and recorded reliability; it does not
-        select among multiple supplier credentials. No live health checks are
-        configured.
+        Live data delivery can use multiple registered HTTP providers. Secrets
+        stay in server environment variables and are referenced by variable name.
       </Note>
+
+      <div className="card" style={{ marginBottom: 18 }}>
+        <h2 style={{ fontSize: 17, fontWeight: 800 }}>Add data provider</h2>
+        <form action={addProvider} className="fgrid" style={{ marginTop: 12 }}>
+          <input className="f" name="name" placeholder="Provider name" required />
+          <input className="f" name="baseUrl" placeholder="https://provider.example.com" />
+          <input className="f" name="apiKeyEnv" placeholder="PROVIDER_A_API_KEY" required />
+          <input className="f" name="resolvePath" defaultValue="/resolve-bundle" />
+          <input className="f" name="purchasePath" defaultValue="/purchase" />
+          <input className="f" name="verifyPath" defaultValue="/verify-delivery" />
+          <input className="f" name="timeoutMs" inputMode="numeric" defaultValue="15000" />
+          <button className="btn" type="submit">Add provider</button>
+        </form>
+      </div>
 
       <div className="two">
         <div className="card">

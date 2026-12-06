@@ -62,6 +62,10 @@ async function createSchedule(options: {
     where: { network: { name: 'MTN' }, type: 'SME', gb: '1GB' },
   })
   if (!plan) throw new Error('Auto-Buy test plan was not seeded.')
+  await prisma.user.update({
+    where: { id: options.userId },
+    data: { kycVerified: true },
+  })
   return await prisma.autoBuySchedule.create({
     data: {
       userId: options.userId,
@@ -97,6 +101,8 @@ beforeEach(async () => {
       adapterKey: 'generic-http-v1',
       isActive: true,
       maxPriceAgeMinutes: 1440,
+      baseUrl: 'http://provider.test',
+      apiKeyEnv: 'DATA_PROVIDER_API_KEY',
     },
   })
   await prisma.pricingRule.create({
@@ -117,7 +123,7 @@ beforeEach(async () => {
         fee: 0,
         source: 'live',
         availability: 'available',
-        lastVerifiedAt: new Date('2026-10-20T07:00:00.000Z'),
+        lastVerifiedAt: new Date('2026-10-20T07:00:30.000Z'),
       },
     })
   }

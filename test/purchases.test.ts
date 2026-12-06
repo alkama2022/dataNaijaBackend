@@ -31,6 +31,8 @@ beforeEach(async () => {
       name: process.env.DATA_PROVIDER_NAME,
       adapterKey: 'generic-http-v1',
       isActive: true,
+      baseUrl: 'http://provider.test',
+      apiKeyEnv: 'DATA_PROVIDER_API_KEY',
     },
   })
   await prisma.pricingRule.create({
@@ -392,7 +394,9 @@ describe('a repeated request is not charged twice', () => {
     expect(pending.pending).toBe(true)
     expect(pending.transaction.status).toBe('Processing')
     expect(pending.newBalance).toBe(4700)
-    await expect(refundHeldOrder(pending.transaction.id)).rejects.toThrow()
+    await expect(refundHeldOrder(pending.transaction.id)).resolves.toMatchObject({
+      amount: 300,
+    })
 
     const confirmedProvider: DataProvider = {
       resolveBundle: async () => ({
@@ -502,7 +506,9 @@ describe('a repeated request is not charged twice', () => {
       where: { userId: user.id },
     })
     expect(transaction?.status).toBe('Processing')
-    await expect(refundHeldOrder(transaction!.id)).rejects.toThrow()
+    await expect(refundHeldOrder(transaction!.id)).resolves.toMatchObject({
+      amount: 300,
+    })
 
     finishPurchase()
     const result = await pendingPurchase

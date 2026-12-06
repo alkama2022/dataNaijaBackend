@@ -107,3 +107,40 @@ export async function freshDatabase(): Promise<void> {
   await resetDatabase()
   await seedCatalogue()
 }
+
+/** Adds one live test supplier and a global 30-naira pricing rule. */
+export async function seedLivePricing(now = new Date()): Promise<void> {
+  process.env.DATA_PROVIDER_NAME = 'test-supplier'
+  const provider = await prisma.provider.create({
+    data: {
+      name: process.env.DATA_PROVIDER_NAME,
+      adapterKey: 'generic-http-v1',
+      isActive: true,
+      maxPriceAgeMinutes: 1440,
+      baseUrl: 'http://provider.test',
+      apiKeyEnv: 'DATA_PROVIDER_API_KEY',
+    },
+  })
+  await prisma.pricingRule.create({
+    data: {
+      scope: 'GLOBAL',
+      scopeKey: 'global',
+      fixedProfit: 30,
+      minimumProfit: 30,
+    },
+  })
+  const plans = await prisma.dataPlan.findMany()
+  for (const plan of plans) {
+    await prisma.providerPlanCost.create({
+      data: {
+        providerId: provider.id,
+        planId: plan.id,
+        cost: plan.price - 30,
+        fee: 0,
+        source: 'live',
+        availability: 'available',
+        lastVerifiedAt: now,
+      },
+    })
+  }
+}

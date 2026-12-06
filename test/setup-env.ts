@@ -18,3 +18,20 @@ process.env.DATA_PROVIDER_BASE_URL =
   process.env.DATA_PROVIDER_BASE_URL ?? 'http://provider.test'
 process.env.DATA_PROVIDER_API_KEY =
   process.env.DATA_PROVIDER_API_KEY ?? 'test-provider-key'
+
+globalThis.fetch = (async (_input, init) => {
+  const body = init?.body
+    ? JSON.parse(String(init.body)) as { planId?: string }
+    : {}
+  return new Response(
+    JSON.stringify({
+      success: true,
+      available: true,
+      cost: 270,
+      fee: 0,
+      currency: 'NGN',
+      planId: body.planId ?? null,
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  )
+}) as typeof fetch

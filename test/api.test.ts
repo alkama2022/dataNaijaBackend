@@ -16,13 +16,30 @@ import { GET as walletTransactions } from '@/app/api/wallet/transactions/route'
 // The route folder is literally named `%5Bid%5D` on disk.
 import { GET as transactionDetail } from '@/app/api/transactions/%5Bid%5D/route'
 import { authHeader, emptyRequest, jsonRequest } from './helpers/request'
-import { createUser, freshDatabase } from './helpers/db'
+import { createUser, freshDatabase, seedLivePricing } from './helpers/db'
+import { createCustomerPriceQuote } from '@/lib/pricing'
 
 const BASE = 'http://localhost:3000'
 
 beforeEach(async () => {
   await freshDatabase()
+  await seedLivePricing()
 })
+
+async function purchasePayload(userId: string) {
+  const plan = await prisma.dataPlan.findFirst({
+    where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+  })
+  const { quote } = await createCustomerPriceQuote({ userId, planId: plan!.id })
+  return {
+    network: 'MTN',
+    type: '1GB - 30 Days',
+    dataType: 'SME',
+    planId: plan!.id,
+    quoteId: quote.id,
+    phone: '08012345678',
+  }
+}
 
 // ── Auth ─────────────────────────────────────────────────────────
 
@@ -152,7 +169,7 @@ describe('Purchase API', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        { network: 'MTN', type: '1GB - 30 Days', dataType: 'SME', price: 300, phone: '08012345678' },
+        await purchasePayload(user.id),
         headers
       )
     )
@@ -178,7 +195,7 @@ describe('Purchase API', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        { network: 'MTN', type: '1GB - 30 Days', dataType: 'SME', price: 300, phone: '08012345678' },
+        await purchasePayload(user.id),
         headers
       )
     )
@@ -207,7 +224,7 @@ describe('Purchase API', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        { network: 'MTN', type: '1GB - 30 Days', dataType: 'SME', price: 300, phone: '08012345678' },
+        await purchasePayload(user.id),
         headers
       )
     )

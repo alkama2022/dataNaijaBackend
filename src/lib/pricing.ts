@@ -10,6 +10,7 @@ import {
 } from '@/lib/admin/routing'
 import {
   fetchLiveProviderPrice,
+  fetchLiveProviderPriceForProvider,
   type LiveProviderPrice,
 } from '@/lib/auto_buy/provider'
 
@@ -178,9 +179,8 @@ async function selectLiveProviderPrice(
       lastVerifiedAt: { not: null },
       provider: {
         adapterKey: 'generic-http-v1',
-        ...(process.env.DATA_PROVIDER_NAME
-          ? { name: process.env.DATA_PROVIDER_NAME }
-          : { id: '__no_configured_provider__' }),
+        isActive: true,
+        isDown: false,
       },
     },
     include: { provider: true },
@@ -493,7 +493,6 @@ export async function getQuoteForPurchase(input: {
     !provider.isActive ||
     provider.isDown ||
     provider.adapterKey !== 'generic-http-v1' ||
-    provider.name !== process.env.DATA_PROVIDER_NAME ||
     !currentCost ||
     currentCost.source !== 'live'
   ) {
@@ -504,14 +503,21 @@ export async function getQuoteForPurchase(input: {
     )
   }
 
-  const live: LiveProviderPrice = await (input.priceResolver ??
-    fetchLiveProviderPrice)({
-    network: quote.plan.network.name,
-    planType: quote.plan.type,
-    planGb: quote.plan.gb,
-    planDays: quote.plan.days,
-    planId: quote.plan.id,
-  })
+  const live: LiveProviderPrice = input.priceResolver
+    ? await input.priceResolver({
+        network: quote.plan.network.name,
+        planType: quote.plan.type,
+        planGb: quote.plan.gb,
+        planDays: quote.plan.days,
+        planId: quote.plan.id,
+      })
+    : await fetchLiveProviderPriceForProvider(quote.providerId, {
+        network: quote.plan.network.name,
+        planType: quote.plan.type,
+        planGb: quote.plan.gb,
+        planDays: quote.plan.days,
+        planId: quote.plan.id,
+      })
   if (!live.available || live.providerCost === null || live.fee === null) {
     await prisma.providerPlanCost.updateMany({
       where: {

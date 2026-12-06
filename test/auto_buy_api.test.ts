@@ -14,7 +14,7 @@ import {
 import { GET as listExecutions } from '@/app/api/auto-buy/[id]/executions/route'
 import { POST as runSchedules } from '@/app/api/auto-buy/run/route'
 import { authHeader, emptyRequest, jsonRequest } from './helpers/request'
-import { createUser, freshDatabase } from './helpers/db'
+import { createUser, freshDatabase, seedLivePricing } from './helpers/db'
 
 const BASE = 'http://localhost:3000'
 
@@ -63,6 +63,7 @@ function rulePayload(overrides: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   await freshDatabase()
+  await seedLivePricing()
 })
 
 describe('POST /api/auto-buy', () => {
@@ -179,9 +180,9 @@ describe('POST /api/auto-buy', () => {
       )
     )
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(409)
     const body = await response.json()
-    expect(body.schedule.price).toBe(300)
+    expect(body.currentPrice).toBe(300)
   })
 })
 
@@ -236,6 +237,9 @@ describe('GET /api/auto-buy', () => {
 
 describe('GET/PATCH/DELETE /api/auto-buy/:id', () => {
   async function createOwnedSchedule(userId: string) {
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
     return await prisma.autoBuySchedule.create({
       data: {
         userId,
@@ -243,6 +247,7 @@ describe('GET/PATCH/DELETE /api/auto-buy/:id', () => {
         planType: 'SME',
         planGb: '1GB',
         planDays: '30 Days',
+        planId: plan!.id,
         price: 300,
         phone: '08012345678',
         frequency: 'daily',
@@ -373,6 +378,8 @@ describe('GET/PATCH/DELETE /api/auto-buy/:id', () => {
           daysOfWeek: [1, 3, 5],
           timeOfDay: '20:00',
           planGb: '2GB',
+          price: 600,
+          consent: true,
         },
         headers
       ),

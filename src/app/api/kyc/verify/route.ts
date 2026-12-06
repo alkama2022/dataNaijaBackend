@@ -34,7 +34,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const { type, id } = parsed.data
+    const { type, id, consent } = parsed.data
 
     const rateLimit = await consume(`kyc:${userId}`, { limit: 3, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
@@ -51,7 +51,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       customerId: userId,
       eventType: 'kyc.submitted',
       outcome: 'success',
-      metadata: { type },
+      metadata: { type, consent },
     })
 
     const verification = await verifyKycIdentity({ type, id })
@@ -62,7 +62,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         customerId: userId,
         eventType: 'kyc.failed',
         outcome: 'failure',
-        metadata: { type, reason: verification.error ?? 'Verification failed.' },
+        metadata: { type, consent, reason: verification.error ?? 'Verification failed.' },
       })
       return NextResponse.json(
         { success: false, verified: false, error: verification.error ?? 'Verification failed.' },
@@ -88,7 +88,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       customerId: userId,
       eventType: 'kyc.verified',
       outcome: 'success',
-      metadata: { type },
+      metadata: { type, consent },
     })
 
     return NextResponse.json({

@@ -32,6 +32,33 @@ afterEach(() => {
 })
 
 describe('Paystack wallet funding settlement', () => {
+  test('manual bank funding creates an approval request without crediting', async () => {
+    delete process.env.PAYSTACK_SECRET_KEY
+    const user = await createUser({ balance: 1000 })
+    const response = await fundWallet(
+      jsonRequest(
+        'POST',
+        `${BASE}/api/wallet/fund`,
+        {
+          amount: 500,
+          method: 'Bank Transfer',
+          proofUrl: 'https://example.test/proof.jpg',
+        },
+        await authHeader(user.id)
+      )
+    )
+    expect(response.status).toBe(202)
+    const body = await response.json()
+    expect(body.requiresApproval).toBe(true)
+    expect(body.status).toBe('Pending')
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(1000)
+    const intent = await prisma.walletPayment.findUnique({
+      where: { reference: body.reference },
+    })
+    expect(intent?.status).toBe('Pending')
+    expect(intent?.gateway).toBe('Manual')
+  })
+
   test('production funding fails closed when Paystack is not configured', async () => {
     const user = await createUser({ balance: 1000 })
     delete process.env.PAYSTACK_SECRET_KEY

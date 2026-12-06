@@ -331,6 +331,228 @@ export interface LiveProviderPrice {
   error: string | null
 }
 
+interface ProviderConfig {
+  id: string
+  name: string
+  adapterKey: string | null
+  baseUrl: string | null
+  apiKeyEnv: string | null
+  resolvePath: string
+  purchasePath: string
+  verifyPath: string
+  timeoutMs: number
+  isActive: boolean
+  isDown: boolean
+}
+
+async function providerRequestFor(
+  provider: ProviderConfig,
+  path: string,
+  body: object
+): Promise<
+  | { ok: true; body: HttpProviderResponse; responseMs: number }
+  | { ok: false; body: null; error: string; responseMs: number | null }
+> {
+  const baseUrl = (provider.baseUrl ?? '').replace(/\/$/, '')
+  const apiKeyEnv = provider.apiKeyEnv?.trim()
+  const apiKey = apiKeyEnv ? process.env[apiKeyEnv]?.trim() ?? '' : ''
+  if (!provider.isActive || provider.isDown || !baseUrl || !apiKey) {
+    return {
+      ok: false,
+      body: null,
+      error: 'This provider is not configured or available.',
+      responseMs: null,
+    }
+  }
+  try {
+    const url = new URL(baseUrl)
+    if (process.env.NODE_ENV === 'production' && url.protocol !== 'https:') {
+      return { ok: false, body: null, error: 'The provider must use HTTPS.', responseMs: null }
+    }
+  } catch {
+    return { ok: false, body: null, error: 'The provider URL is invalid.', responseMs: null }
+  }
+
+  const startedAt = Date.now()
+  const timeoutMs =
+    Number.isSafeInteger(provider.timeoutMs) && provider.timeoutMs > 0
+      ? provider.timeoutMs
+      : 15000
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    const parsed = (await response.json().catch(() => null)) as
+      | HttpProviderResponse
+      | null
+    const payload = parsed?.data ?? parsed
+    if (!response.ok || !payload) {
+      return {
+        ok: false,
+        body: null,
+        error: payload?.error ?? payload?.reason ?? 'Data provider request failed.',
+        responseMs: Date.now() - startedAt,
+      }
+    }
+    return { ok: true, body: payload, responseMs: Date.now() - startedAt }
+  } catch (error) {
+    return {
+      ok: false,
+      body: null,
+      error:
+        error instanceof Error && error.name === 'AbortError'
+          ? 'Data provider request timed out.'
+          : 'Data provider is temporarily unavailable.',
+      responseMs: Date.now() - startedAt,
+    }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+export async function fetchLiveProviderPriceForProvider(
+  providerId: string,
+  input: BundleLookup
+): Promise<LiveProviderPrice> {
+  const provider = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!provider) {
+    return {
+      available: false,
+      providerCost: null,
+      fee: null,
+      currency: 'NGN',
+      planId: input.planId ?? '',
+      verifiedAt: new Date(),
+      responseMs: null,
+      error: 'Quoted provider was not found.',
+    }
+  }
+  const result = await providerRequestFor(
+    provider,
+    provider.resolvePath,
+    input
+  )
+  const verifiedAt = new Date()
+  if (!result.ok) {
+    return {
+      available: false,
+      providerCost: null,
+      fee: null,
+      currency: 'NGN',
+      planId: input.planId ?? '',
+      verifiedAt,
+      responseMs: result.responseMs,
+      error: result.error,
+    }
+  }
+  const { cost, fee, currency, planId, available, success } = result.body
+  if (
+    success !== true ||
+    available !== true ||
+    !Number.isSafeInteger(cost) ||
+    (cost as number) <= 0 ||
+    !Number.isSafeInteger(fee) ||
+    (fee as number) < 0 ||
+    currency !== 'NGN' ||
+    planId !== input.planId
+  ) {
+    return {
+      available: false,
+      providerCost: null,
+      fee: null,
+      currency: 'NGN',
+      planId: input.planId ?? '',
+      verifiedAt,
+      responseMs: result.responseMs,
+      error: 'Supplier quote did not match the required pricing contract.',
+    }
+  }
+  const providerCost = cost as number
+  const providerFee = fee as number
+  return {
+    available: true,
+    providerCost,
+    fee: providerFee,
+    currency: 'NGN',
+    planId: input.planId ?? '',
+    verifiedAt,
+    responseMs: result.responseMs,
+    error: null,
+  }
+}
+
+export async function buildHttpDataProvider(
+  providerId: string
+): Promise<DataProvider | null> {
+  const provider = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!provider || provider.adapterKey !== 'generic-http-v1') return null
+  return {
+    resolveBundle: async (input) => {
+      const result = await fetchLiveProviderPriceForProvider(providerId, input)
+      return {
+        price: result.providerCost ?? 0,
+        available: result.available,
+        planId: result.planId,
+        reason: result.error,
+      }
+    },
+    purchase: async (input) => {
+      const result = await providerRequestFor(provider, provider.purchasePath, input)
+      if (!result.ok) return { success: false, outcome: 'unknown', error: result.error }
+      const outcome = providerOutcome(
+        result.body.success,
+        result.body.status
+      )
+      return {
+        success: outcome === 'successful',
+        outcome,
+        reference: result.body.reference,
+        actualCost: Number.isSafeInteger(result.body.actualCost)
+          ? result.body.actualCost
+          : undefined,
+        actualFee: Number.isSafeInteger(result.body.actualFee)
+          ? result.body.actualFee
+          : undefined,
+        error:
+          outcome === 'successful'
+            ? undefined
+            : result.body.error ?? 'Purchase was not accepted.',
+      }
+    },
+    verifyDelivery: async (input) => {
+      const result = await providerRequestFor(provider, provider.verifyPath, input)
+      if (!result.ok) return { success: false, outcome: 'unknown', error: result.error }
+      const outcome = providerOutcome(
+        result.body.success,
+        result.body.status
+      )
+      return {
+        success: outcome === 'successful',
+        outcome,
+        actualCost: Number.isSafeInteger(result.body.actualCost)
+          ? result.body.actualCost
+          : undefined,
+        actualFee: Number.isSafeInteger(result.body.actualFee)
+          ? result.body.actualFee
+          : undefined,
+        error:
+          outcome === 'successful'
+            ? undefined
+            : result.body.error ?? 'Delivery was not confirmed.',
+      }
+    },
+  }
+}
+
 /**
  * Reads a normalized live cost from the configured supplier.
  *

@@ -533,6 +533,220 @@ export async function recordProviderBalance(formData: FormData) {
   )
 }
 
+export async function addProvider(formData: FormData) {
+  await requireAdmin()
+  const name = text(formData, 'name')
+  const baseUrl = text(formData, 'baseUrl')
+  const apiKeyEnv = text(formData, 'apiKeyEnv')
+  const resolvePath = text(formData, 'resolvePath') || '/resolve-bundle'
+  const purchasePath = text(formData, 'purchasePath') || '/purchase'
+  const verifyPath = text(formData, 'verifyPath') || '/verify-delivery'
+  const timeoutMs = Number(text(formData, 'timeoutMs') || '15000')
+  if (name.length < 2 || name.length > 80) {
+    fail('/admin/providers', 'Enter a valid provider name.')
+  }
+  if (!apiKeyEnv || !/^[A-Z][A-Z0-9_]*$/.test(apiKeyEnv)) {
+    fail('/admin/providers', 'Use an environment variable name such as PROVIDER_A_API_KEY.')
+  }
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl)
+      if (url.protocol !== 'https:' && process.env.NODE_ENV === 'production') {
+        fail('/admin/providers', 'Production provider URLs must use HTTPS.')
+      }
+    } catch {
+      fail('/admin/providers', 'Enter a valid provider base URL.')
+    }
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) {
+    fail('/admin/providers', 'Timeout must be between 1,000 and 120,000 milliseconds.')
+  }
+  await prisma.provider.create({
+    data: {
+      name,
+      adapterKey: 'generic-http-v1',
+      baseUrl: baseUrl || null,
+      apiKeyEnv,
+      resolvePath,
+      purchasePath,
+      verifyPath,
+      timeoutMs,
+      isActive: true,
+    },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.provider.created',
+    outcome: 'success',
+    metadata: { name, baseUrl: baseUrl || null, apiKeyEnv },
+  })
+  revalidatePath('/admin/providers')
+  flash('/admin/providers', `${name} added. Set ${apiKeyEnv} in the server environment.`)
+}
+
+export async function savePaymentMethod(formData: FormData) {
+  const admin = await requireAdmin()
+  const key = text(formData, 'key')
+  const name = text(formData, 'name')
+  const type = text(formData, 'type')
+  const gateway = text(formData, 'gateway') || 'Manual'
+  const instructions = text(formData, 'instructions')
+  const accountName = text(formData, 'accountName')
+  const accountNumber = text(formData, 'accountNumber')
+  const bankName = text(formData, 'bankName')
+  const sortOrder = Number(text(formData, 'sortOrder') || '0')
+  if (!key || key.length > 80 || !name || name.length > 100) {
+    fail('/admin/payments', 'Enter a valid payment method key and name.')
+  }
+  if (!['Gateway', 'BankTransfer', 'Manual'].includes(type)) {
+    fail('/admin/payments', 'Choose a valid payment method type.')
+  }
+  if (!Number.isSafeInteger(sortOrder) || sortOrder < 0) {
+    fail('/admin/payments', 'Enter a valid sort order.')
+  }
+  await prisma.paymentMethod.upsert({
+    where: { key },
+    create: {
+      key,
+      name,
+      type,
+      gateway,
+      instructions: instructions || null,
+      accountName: accountName || null,
+      accountNumber: accountNumber || null,
+      bankName: bankName || null,
+      sortOrder,
+      isActive: true,
+    },
+    update: {
+      name,
+      type,
+      gateway,
+      instructions: instructions || null,
+      accountName: accountName || null,
+      accountNumber: accountNumber || null,
+      bankName: bankName || null,
+      sortOrder,
+    },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    eventType: 'admin.payment_method.saved',
+    outcome: 'success',
+    metadata: { key, name, type, gateway },
+  })
+  revalidatePath('/admin/payments')
+  flash('/admin/payments', `${name} saved.`)
+}
+
+export async function togglePaymentMethod(formData: FormData) {
+  const admin = await requireAdmin()
+  const id = text(formData, 'methodId')
+  const method = await prisma.paymentMethod.findUnique({ where: { id } })
+  if (!method) fail('/admin/payments', 'Payment method not found.')
+  await prisma.paymentMethod.update({
+    where: { id },
+    data: { isActive: !method.isActive },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    eventType: 'admin.payment_method.toggle',
+    outcome: 'success',
+    metadata: { methodId: id, nowActive: !method.isActive },
+  })
+  revalidatePath('/admin/payments')
+  flash('/admin/payments', `${method.name} switched ${method.isActive ? 'off' : 'on'}.`)
+}
+
+export async function approveManualFunding(formData: FormData) {
+  const admin = await requireAdmin()
+  const paymentId = text(formData, 'paymentId')
+  const note = text(formData, 'reviewNote')
+  const payment = await prisma.walletPayment.findUnique({
+    where: { id: paymentId },
+    include: { user: { select: { id: true, fullName: true } } },
+  })
+  if (!payment) fail('/admin/payments', 'Funding request not found.')
+  if (payment.status !== 'Pending') {
+    fail('/admin/payments', 'This funding request was already reviewed.')
+  }
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.walletPayment.updateMany({
+      where: { id: paymentId, status: 'Pending' },
+      data: {
+        status: 'Credited',
+        gateway: 'Manual',
+        reviewedById: admin.id,
+        reviewNote: note || null,
+        completedAt: new Date(),
+      },
+    })
+    if (claimed.count !== 1) throw new Error('Funding request could not be claimed.')
+    await tx.user.update({
+      where: { id: payment.userId },
+      data: { balance: { increment: payment.amount } },
+    })
+    await tx.transaction.create({
+      data: {
+        userId: payment.userId,
+        title: 'Wallet Funding',
+        subtitle: payment.method,
+        amount: payment.amount,
+        status: 'Successful',
+        phone: '-',
+        ref: payment.reference,
+        typeKey: 'w',
+        date: new Date(),
+      },
+    })
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    customerId: payment.userId,
+    transactionRef: payment.reference,
+    eventType: 'wallet.manual_funding.approved',
+    outcome: 'success',
+    metadata: { amount: payment.amount, customer: payment.user.fullName, note: note || null },
+  })
+  revalidatePath('/admin/payments')
+  flash('/admin/payments', 'Manual funding approved and credited.')
+}
+
+export async function rejectManualFunding(formData: FormData) {
+  const admin = await requireAdmin()
+  const paymentId = text(formData, 'paymentId')
+  const note = text(formData, 'reviewNote')
+  const payment = await prisma.walletPayment.findUnique({ where: { id: paymentId } })
+  if (!payment) fail('/admin/payments', 'Funding request not found.')
+  if (payment.status !== 'Pending') {
+    fail('/admin/payments', 'This funding request was already reviewed.')
+  }
+  await prisma.walletPayment.update({
+    where: { id: paymentId },
+    data: {
+      status: 'Rejected',
+      gateway: 'Manual',
+      reviewedById: admin.id,
+      reviewNote: note || null,
+      completedAt: new Date(),
+    },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    customerId: payment.userId,
+    transactionRef: payment.reference,
+    eventType: 'wallet.manual_funding.rejected',
+    outcome: 'success',
+    metadata: { amount: payment.amount, note: note || null },
+  })
+  revalidatePath('/admin/payments')
+  flash('/admin/payments', 'Manual funding request rejected.')
+}
+
 // ── Users ─────────────────────────────────────────────────────────
 
 export async function toggleUserSuspension(formData: FormData) {

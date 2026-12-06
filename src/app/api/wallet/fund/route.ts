@@ -38,7 +38,7 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const { amount, method } = parsed.data
+    const { amount, method, proofUrl } = parsed.data
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -53,6 +53,38 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         { error: 'Too many funding attempts. Please try again later.' },
         { status: 429, headers: { 'Retry-After': String(Math.ceil(rateLimit.retryAfterMs / 1000)) } }
       )
+    }
+
+    if (method === 'Bank Transfer' || method === 'Manual Funding') {
+      const ref = generateReference()
+      const intent = await prisma.walletPayment.create({
+        data: {
+          reference: ref,
+          userId: user.id,
+          amount,
+          currency: 'NGN',
+          status: 'Pending',
+          gateway: 'Manual',
+          method,
+          proofUrl: proofUrl ?? null,
+        },
+      })
+      await writeAuditLog({
+        actorType: 'customer',
+        actorId: user.id,
+        customerId: user.id,
+        transactionRef: intent.reference,
+        eventType: 'wallet.manual_funding.requested',
+        outcome: 'success',
+        metadata: { amount, method, proofSubmitted: Boolean(proofUrl) },
+      })
+      return NextResponse.json({
+        success: false,
+        requiresApproval: true,
+        reference: intent.reference,
+        amount,
+        status: 'Pending',
+      }, { status: 202 })
     }
 
     // Live gateway mode: persist the user-bound intent before initializing

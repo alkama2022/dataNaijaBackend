@@ -37,20 +37,20 @@ model User {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  transactions       Transaction[]
-  walletPayments     WalletPayment[]
-  referrals          Referral[]
-  notifications      Notification[]
-  autoBuySchedules   AutoBuySchedule[]
-  autoBuyExecutions  AutoBuyExecution[]
-  transactionReports TransactionReport[]
-  passwordResets     PasswordReset[]
-  priceQuotes        PriceQuote[]
-  supportConversations SupportConversation[] @relation("CustomerConversations")
+  transactions                 Transaction[]
+  walletPayments               WalletPayment[]
+  referrals                    Referral[]
+  notifications                Notification[]
+  autoBuySchedules             AutoBuySchedule[]
+  autoBuyExecutions            AutoBuyExecution[]
+  transactionReports           TransactionReport[]
+  passwordResets               PasswordReset[]
+  priceQuotes                  PriceQuote[]
+  supportConversations         SupportConversation[] @relation("CustomerConversations")
   assignedSupportConversations SupportConversation[] @relation("AssignedSupportAgent")
-  supportMessages    SupportMessage[]
-  supportInternalNotes SupportInternalNote[]
-  supportTickets     SupportTicket[]
+  supportMessages              SupportMessage[]
+  supportInternalNotes         SupportInternalNote[]
+  supportTickets               SupportTicket[]
 }
 
 // Preserve the existing, unkeyed user snapshot table without exposing it in
@@ -78,8 +78,8 @@ model LegacyUserSnapshot {
   createdAt          DateTime? @db.Timestamp(3)
   updatedAt          DateTime? @db.Timestamp(3)
 
-  @@ignore
   @@map("BackupUser_20260101")
+  @@ignore
 }
 
 model Transaction {
@@ -136,18 +136,41 @@ model ReferralReward {
 }
 
 model WalletPayment {
-  id          String    @id @default(uuid())
-  reference   String    @unique
-  userId      String
-  amount      Int
-  currency    String    @default("NGN")
-  status      String    @default("Pending")
-  createdAt   DateTime  @default(now())
-  completedAt DateTime?
+  id           String    @id @default(uuid())
+  reference    String    @unique
+  userId       String
+  amount       Int
+  currency     String    @default("NGN")
+  status       String    @default("Pending")
+  gateway      String    @default("Manual")
+  method       String    @default("Bank Transfer")
+  proofUrl     String?
+  reviewedById String?
+  reviewNote   String?
+  createdAt    DateTime  @default(now())
+  completedAt  DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
+}
+
+model PaymentMethod {
+  id            String   @id @default(uuid())
+  key           String   @unique
+  name          String
+  type          String // 'Gateway' | 'BankTransfer' | 'Manual'
+  gateway       String   @default("Manual")
+  isActive      Boolean  @default(true)
+  instructions  String?
+  accountName   String?
+  accountNumber String?
+  bankName      String?
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
 }
 
 model RateLimitBucket {
@@ -217,6 +240,12 @@ model Provider {
   id                         String    @id @default(uuid())
   name                       String    @unique
   adapterKey                 String?
+  baseUrl                    String?
+  apiKeyEnv                  String?
+  resolvePath                String    @default("/resolve-bundle")
+  purchasePath               String    @default("/purchase")
+  verifyPath                 String    @default("/verify-delivery")
+  timeoutMs                  Int       @default(15000)
   isActive                   Boolean   @default(true) // switched on by the admin
   isDown                     Boolean   @default(false) // an outage — orders skip it
   // The provider's own wallet, in Naira. Orders are skipped when it is low.
@@ -554,21 +583,21 @@ model PasswordReset {
 // Conversations are the inbox thread; tickets represent individual problems
 // within a customer's support history.
 model SupportConversation {
-  id                String   @id @default(uuid())
-  customerId        String
-  assignedAgentId   String?
-  status            String   @default("Open") // Open | Pending | Resolved | Reopened
-  priority          String   @default("Normal") // Low | Normal | High | Urgent
-  category          String   @default("Other")
-  subject           String?
-  lastMessageAt     DateTime @default(now())
-  customerUnread    Int      @default(0)
-  agentUnread       Int      @default(0)
-  resolutionNotes   String?
-  reopenedAt        DateTime?
-  resolvedAt        DateTime?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id              String    @id @default(uuid())
+  customerId      String
+  assignedAgentId String?
+  status          String    @default("Open") // Open | Pending | Resolved | Reopened
+  priority        String    @default("Normal") // Low | Normal | High | Urgent
+  category        String    @default("Other")
+  subject         String?
+  lastMessageAt   DateTime  @default(now())
+  customerUnread  Int       @default(0)
+  agentUnread     Int       @default(0)
+  resolutionNotes String?
+  reopenedAt      DateTime?
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   customer      User                  @relation("CustomerConversations", fields: [customerId], references: [id], onDelete: Cascade)
   assignedAgent User?                 @relation("AssignedSupportAgent", fields: [assignedAgentId], references: [id], onDelete: SetNull)
@@ -583,20 +612,20 @@ model SupportConversation {
 }
 
 model SupportTicket {
-  id             String   @id @default(uuid())
-  reference      String   @unique
-  conversationId String
-  customerId     String
-  category       String
-  description    String
-  priority       String   @default("Normal")
-  status         String   @default("Open")
+  id              String    @id @default(uuid())
+  reference       String    @unique
+  conversationId  String
+  customerId      String
+  category        String
+  description     String
+  priority        String    @default("Normal")
+  status          String    @default("Open")
   assignedAgentId String?
-  transactionRef String?
+  transactionRef  String?
   resolutionNotes String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-  resolvedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  resolvedAt      DateTime?
 
   conversation SupportConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   customer     User                @relation(fields: [customerId], references: [id], onDelete: Cascade)
@@ -607,15 +636,15 @@ model SupportTicket {
 }
 
 model SupportMessage {
-  id             String   @id @default(uuid())
-  conversationId String
-  senderId       String
-  senderType     String // customer | admin | system
-  body           String
-  clientMessageId String? @unique
-  deliveredAt    DateTime @default(now())
-  readAt         DateTime?
-  createdAt      DateTime @default(now())
+  id              String    @id @default(uuid())
+  conversationId  String
+  senderId        String
+  senderType      String // customer | admin | system
+  body            String
+  clientMessageId String?   @unique
+  deliveredAt     DateTime  @default(now())
+  readAt          DateTime?
+  createdAt       DateTime  @default(now())
 
   conversation SupportConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender       User                @relation(fields: [senderId], references: [id], onDelete: Cascade)
@@ -626,13 +655,13 @@ model SupportMessage {
 }
 
 model SupportAttachment {
-  id        String   @id @default(uuid())
-  messageId String
-  fileName  String
-  mimeType  String
-  sizeBytes Int
+  id         String   @id @default(uuid())
+  messageId  String
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
   storageUrl String
-  createdAt DateTime @default(now())
+  createdAt  DateTime @default(now())
 
   message SupportMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 

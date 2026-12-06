@@ -168,6 +168,42 @@ async function seedProviders() {
       })
     }
   }
+
+  async function seedPaymentMethods() {
+    const methods = [
+      {
+        key: 'paystack-card',
+        name: 'Paystack Card',
+        type: 'Gateway',
+        gateway: 'Paystack',
+        instructions: 'Pay securely with a debit or credit card.',
+        sortOrder: 10,
+      },
+      {
+        key: 'paystack-transfer',
+        name: 'Paystack Bank Transfer',
+        type: 'Gateway',
+        gateway: 'Paystack',
+        instructions: 'Create a bank-transfer payment intent and verify after payment.',
+        sortOrder: 20,
+      },
+      {
+        key: 'manual-transfer',
+        name: 'Manual Bank Transfer',
+        type: 'Manual',
+        gateway: 'Manual',
+        instructions: 'Transfer to an approved account, submit your reference, and wait for admin verification.',
+        sortOrder: 30,
+      },
+    ]
+    for (const method of methods) {
+      await prisma.paymentMethod.upsert({
+        where: { key: method.key },
+        create: method,
+        update: method,
+      })
+    }
+  }
 }
 
 /**
@@ -229,6 +265,7 @@ async function seedAdmin() {
 async function main() {
   await seedNetworksAndPlans()
   await seedProviders()
+  await seedPaymentMethods()
   await seedAdmin()
   console.log('Seeded networks, data plans and providers.')
 }

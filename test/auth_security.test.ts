@@ -12,7 +12,8 @@ import { POST as forgotPassword } from '@/app/api/auth/password/forgot/route'
 import { POST as resetPassword } from '@/app/api/auth/password/reset/route'
 import { PATCH as updateProfile } from '@/app/api/auth/profile/route'
 import { jsonRequest, emptyRequest } from './helpers/request'
-import { createUser, freshDatabase } from './helpers/db'
+import { createUser, freshDatabase, seedLivePricing } from './helpers/db'
+import { createCustomerPriceQuote } from '@/lib/pricing'
 
 const BASE = 'http://localhost:3000'
 
@@ -36,6 +37,7 @@ async function bearer(userId: string, phone: string, tokenVersion = 0) {
 
 beforeEach(async () => {
   await freshDatabase()
+  await seedLivePricing()
 })
 
 describe('the transaction PIN', () => {
@@ -115,18 +117,28 @@ describe('the transaction PIN', () => {
 })
 
 describe('PIN enforcement on purchases', () => {
-  const payload = {
-    network: 'MTN',
-    type: '1GB - 30 Days',
-    dataType: 'SME',
-    price: 300,
-    phone: '08012345678',
+  async function purchasePayload(userId: string) {
+    const plan = await prisma.dataPlan.findFirst({
+      where: { network: { name: 'MTN' }, gb: '1GB', type: 'SME' },
+    })
+    const { quote } = await createCustomerPriceQuote({
+      userId,
+      planId: plan!.id,
+    })
+    return {
+      network: 'MTN',
+      type: '1GB - 30 Days',
+      dataType: 'SME',
+      planId: plan!.id,
+      quoteId: quote.id,
+      phone: '08012345678',
+    }
   }
 
   test('a customer without a PIN can purchase', async () => {
     const user = await createUser({ phone: '08022222221', balance: 5000, kycVerified: true })
     const response = await purchase(
-      jsonRequest('POST', `${BASE}/api/purchase`, payload, await bearer(user.id, user.phone))
+      jsonRequest('POST', `${BASE}/api/purchase`, await purchasePayload(user.id), await bearer(user.id, user.phone))
     )
     expect(response.status).toBe(200)
     const body = await response.json()
@@ -140,7 +152,7 @@ describe('PIN enforcement on purchases', () => {
     )
 
     const response = await purchase(
-      jsonRequest('POST', `${BASE}/api/purchase`, payload, await bearer(user.id, user.phone))
+      jsonRequest('POST', `${BASE}/api/purchase`, await purchasePayload(user.id), await bearer(user.id, user.phone))
     )
     expect(response.status).toBe(401)
     const body = await response.json()
@@ -160,7 +172,7 @@ describe('PIN enforcement on purchases', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        payload,
+        await purchasePayload(user.id),
         { ...(await bearer(user.id, user.phone)), 'x-transaction-pin': '999999' }
       )
     )
@@ -179,7 +191,7 @@ describe('PIN enforcement on purchases', () => {
       jsonRequest(
         'POST',
         `${BASE}/api/purchase`,
-        payload,
+        await purchasePayload(user.id),
         { ...(await bearer(user.id, user.phone)), 'x-transaction-pin': '123456' }
       )
     )

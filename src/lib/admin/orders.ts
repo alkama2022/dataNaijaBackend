@@ -27,14 +27,14 @@ export async function markOrderDelivered(
   if (!transaction) {
     throw new OrderError('Order not found.')
   }
-  if (transaction.status !== 'Pending') {
+  if (!['Pending', 'Processing'].includes(transaction.status)) {
     throw new OrderError(
       'Only orders held for review can be marked as delivered.'
     )
   }
 
   const updated = await prisma.transaction.updateMany({
-    where: { id: transactionId, status: 'Pending' },
+    where: { id: transactionId, status: { in: ['Pending', 'Processing'] } },
     data: { status: 'Successful' },
   })
   if (updated.count !== 1) {
@@ -65,7 +65,7 @@ export async function refundHeldOrder(
   if (!transaction) {
     throw new OrderError('Order not found.')
   }
-  if (transaction.status !== 'Pending') {
+  if (!['Pending', 'Processing'].includes(transaction.status)) {
     throw new OrderError('Only orders held for review can be refunded.')
   }
 
@@ -73,7 +73,7 @@ export async function refundHeldOrder(
 
   const refunded = await prisma.$transaction(async (tx) => {
     const update = await tx.transaction.updateMany({
-      where: { id: transactionId, status: 'Pending' },
+      where: { id: transactionId, status: { in: ['Pending', 'Processing'] } },
       data: { status: 'Failed' },
     })
     if (update.count !== 1) return false
@@ -81,6 +81,15 @@ export async function refundHeldOrder(
     await tx.user.update({
       where: { id: transaction.userId },
       data: { balance: { increment: amount } },
+    })
+    await tx.financialLedgerEntry.create({
+      data: {
+        transactionId,
+        category: 'refund',
+        amount,
+        reference: transaction.ref,
+        metadata: { source: 'admin_manual_refund' },
+      },
     })
     return { referralReversed: referral?.amount ?? 0 }
   })

@@ -278,7 +278,7 @@ customer's phone is switched off.
 ```
 prisma/schema.prisma                     # AutoBuySchedule + AutoBuyExecution
 src/lib/auto_buy/frequency.ts            # the supported frequencies
-src/lib/auto_buy/time.ts                 # Africa/Lagos time-zone helpers
+src/lib/time.ts                       # Africa/Lagos time-zone helpers
 src/lib/auto_buy/schedule.ts             # the schedule maths (next run, summary)
 src/lib/auto_buy/provider.ts             # bundle lookup + delivery seam
 src/lib/auto_buy/runner.ts               # the scheduler
@@ -398,22 +398,22 @@ The seed is idempotent — running it again updates the existing rows.
 
 ## Connecting the Flutter App
 
-1. Build the backend and deploy it (Vercel, Railway, Render, etc.).
-2. In the Flutter app, add an HTTP client (e.g. `dio` or `http`).
-3. Create an `ApiService` that calls the endpoints above.
-4. Update `AppRepository` to call `ApiService` instead of `MockData`.
-5. Add a boolean flag (e.g. `useMock`) to switch between mock and real API
-   during testing. Remove it and delete `MockData` once the backend is verified.
+The integration is already wired end to end in the Flutter app:
+
+1. Build and deploy the backend (Vercel, Railway, Render, etc.).
+2. Point the Flutter app at it via `lib/core/config/app_config.dart`
+   (`API_BASE_URL` + `USE_MOCK_DATA`). Mock mode is the default when unset.
+3. The data layer goes through `ApiService` (`lib/data/services/api_service.dart`),
+   reached via `AppRepository` / `AutoBuyRepository`. `MockData` is only used for
+   the local demo catalogue.
+4. Persist the bearer token via `AuthService` and send it on authenticated calls.
 
 Example Flutter call:
 
 ```dart
-final response = await dio.post('/api/auth/signin', data: {
-  'phone': '08012345678',
-  'password': 'password123',
-});
-final token = response.data['token'];
-// Store token in SharedPreferences, send as Bearer header thereafter.
+final result = await apiService.signIn('08012345678', 'password123');
+final token = result['token'];
+// Persist token, send as Bearer header thereafter.
 ```
 
 ## Database Migrations
@@ -462,20 +462,22 @@ Point the tests at your own database with `DATABASE_URL`.
 1. Create `src/app/api/<feature>/route.ts`.
 2. Export a `GET`, `POST`, `PUT`, or `DELETE` async function.
 3. Validate input with Zod (see `src/lib/validators.ts`).
-4. Check auth with `verifyToken` from `src/lib/auth.ts` for protected routes.
+4. Check auth with `authenticateRequest` from `src/lib/auth-middleware.ts` for protected routes.
 5. Use `prisma` for database operations.
 6. Return `NextResponse.json(...)`.
 
 ## Limitations
 
-- KYC verification, wallet funding, and WhatsApp contact are simulated in this
-  version. Real integrations (NIBSS/NIMC, Paystack/Flutterwave, WhatsApp
-  Business API) require provider credentials and documentation not present here.
-- No password reset flow yet (matches Flutter's "not part of this demo" stub).
-- No rate limiting, email verification, or admin dashboard yet.
-- The data delivery in `src/lib/auto_buy/provider.ts` is simulated. Replace
-  the `DataProvider` implementation with the real aggregator — the rest of
-  the Auto-Buy code does not change.
+- KYC verification is delegated to a configurable identity provider
+  (`KYC_PROVIDER_BASE_URL`). When no provider is configured, verification never
+  confirms and the account stays unverified.
+- Wallet funding runs through Paystack (production fails closed without
+  `PAYSTACK_SECRET_KEY`); Monnify is documented but not yet processed. The local
+  simulation is used only outside production.
+- No email verification flow (password reset uses SMS OTP via `SMS_PROVIDER_*`).
+- The data delivery in `src/lib/auto_buy/provider.ts` is simulated. Replace the
+  `DataProvider` implementation with the real aggregator — the rest of the
+  Auto-Buy code does not change.
 - The admin panel does not route purchases through the providers yet, does
   not pay the referral commission out yet, and has no live provider health
   checks. Each of those says so on the screen.

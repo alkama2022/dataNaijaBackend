@@ -7,6 +7,7 @@ import {
   defaultDataProvider,
   isDataProviderConfigured,
   fetchLiveProviderPrice,
+  buildHttpDataProvider,
   type DataProvider,
   type ProviderPurchaseInput,
 } from '@/lib/auto_buy/provider'
@@ -675,7 +676,7 @@ export async function purchaseDataBundle(
   input: PurchaseInput
 ): Promise<PurchaseResult> {
   const key = scopedKey(input.userId, input.idempotencyKey)
-  const provider = input.provider ?? defaultDataProvider
+  let provider = input.provider ?? defaultDataProvider
 
   if (key) {
     const existing = await prisma.transaction.findUnique({
@@ -739,6 +740,11 @@ export async function purchaseDataBundle(
       throw new PurchaseError('provider-unavailable', error.message, error.status)
     }
     throw error
+  }
+
+  if (!input.provider) {
+    const quotedProvider = await buildHttpDataProvider(priced.quote.providerId)
+    if (quotedProvider) provider = quotedProvider
   }
 
   const plan = priced.calculated.plan
