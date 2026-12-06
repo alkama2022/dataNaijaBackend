@@ -18,7 +18,7 @@ export default async function AdminPanelLayout({
   // The badge counts are what the admin has to look at: orders held for
   // review, providers that need attention and Auto-Buy rules that are
   // failing.
-  const [ordersHeld, providersLow, autoBuyAttention] = await Promise.all([
+  const [ordersHeld, providersLow, autoBuyAttention, supportUnread] = await Promise.all([
     prisma.transaction.count({
       where: { typeKey: 'd', status: 'Pending', autoBuyScheduleId: null },
     }),
@@ -32,6 +32,7 @@ export default async function AdminPanelLayout({
       },
     }),
     prisma.autoBuySchedule.count({ where: { consecutiveFailures: { gt: 0 } } }),
+    prisma.supportConversation.count({ where: { agentUnread: { gt: 0 } } }),
   ])
 
   const items: AdminNavItem[] = [
@@ -39,6 +40,7 @@ export default async function AdminPanelLayout({
     { href: '/admin/prices', label: 'Prices' },
     { href: '/admin/users', label: 'Users' },
     { href: '/admin/orders', label: 'Orders', badge: ordersHeld },
+    { href: '/admin/support', label: 'Support inbox', badge: supportUnread },
     { href: '/admin/auto-buy', label: 'Auto-Buy', badge: autoBuyAttention },
     { href: '/admin/providers', label: 'Providers', badge: providersLow },
     { href: '/admin/referrals', label: 'Referrals' },

@@ -708,3 +708,125 @@ export async function saveRoutingSettings(formData: FormData) {
     'Routing rules saved. Purchases are not yet connected to provider routing.'
   )
 }
+
+// ── Support inbox ────────────────────────────────────────────────
+
+export async function supportReplyAction(formData: FormData) {
+  const admin = await requireAdmin()
+  const conversationId = text(formData, 'conversationId')
+  const body = text(formData, 'body')
+  if (!conversationId || body.length < 1) {
+    fail('/admin/support', 'Enter a reply.')
+  }
+  const conversation = await prisma.supportConversation.findUnique({
+    where: { id: conversationId },
+  })
+  if (!conversation) fail('/admin/support', 'Conversation not found.')
+
+  await prisma.$transaction(async (tx) => {
+    const message = await tx.supportMessage.create({
+      data: {
+        conversationId,
+        senderId: admin.id,
+        senderType: 'admin',
+        body: body.slice(0, 4000),
+      },
+    })
+    await tx.supportConversation.update({
+      where: { id: conversationId },
+      data: {
+        lastMessageAt: message.createdAt,
+        customerUnread: { increment: 1 },
+        status: conversation.status === 'Resolved' ? 'Reopened' : conversation.status,
+        resolvedAt: null,
+      },
+    })
+    await tx.notification.create({
+      data: {
+        userId: conversation.customerId,
+        title: 'New support reply',
+        body: body.slice(0, 240),
+        letter: 'S',
+      },
+    })
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    customerId: conversation.customerId,
+    eventType: 'support.reply.sent',
+    newState: { conversationId },
+    outcome: 'success',
+  })
+  revalidatePath('/admin/support')
+  flash(`/admin/support?id=${encodeURIComponent(conversationId)}`, 'Reply sent.')
+}
+
+export async function supportNoteAction(formData: FormData) {
+  const admin = await requireAdmin()
+  const conversationId = text(formData, 'conversationId')
+  const body = text(formData, 'body')
+  if (!conversationId || body.length < 1) fail('/admin/support', 'Enter an internal note.')
+  await prisma.supportInternalNote.create({
+    data: { conversationId, authorId: admin.id, body: body.slice(0, 4000) },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    eventType: 'support.note.added',
+    newState: { conversationId },
+    outcome: 'success',
+  })
+  revalidatePath('/admin/support')
+  flash(`/admin/support?id=${encodeURIComponent(conversationId)}`, 'Internal note added.')
+}
+
+export async function supportUpdateAction(formData: FormData) {
+  const admin = await requireAdmin()
+  const conversationId = text(formData, 'conversationId')
+  const status = text(formData, 'status')
+  const priority = text(formData, 'priority')
+  const category = text(formData, 'category')
+  const resolutionNotes = text(formData, 'resolutionNotes')
+  if (!['Open', 'Pending', 'Resolved', 'Reopened'].includes(status)) {
+    fail('/admin/support', 'Choose a valid support status.')
+  }
+  if (!['Low', 'Normal', 'High', 'Urgent'].includes(priority)) {
+    fail('/admin/support', 'Choose a valid priority.')
+  }
+  const existing = await prisma.supportConversation.findUnique({
+    where: { id: conversationId },
+  })
+  if (!existing) fail('/admin/support', 'Conversation not found.')
+
+  await prisma.supportConversation.update({
+    where: { id: conversationId },
+    data: {
+      status,
+      priority,
+      category: category.slice(0, 80),
+      resolutionNotes: resolutionNotes.slice(0, 4000),
+      assignedAgentId: formData.get('assignedToMe') === 'on' ? admin.id : existing.assignedAgentId,
+      resolvedAt: status === 'Resolved' ? new Date() : null,
+    },
+  })
+  await prisma.notification.create({
+    data: {
+      userId: existing.customerId,
+      title: 'Support status updated',
+      body: `Your conversation is now ${status.toLowerCase()}.`,
+      letter: 'S',
+    },
+  })
+  await writeAuditLog({
+    actorType: 'admin',
+    actorId: admin.id,
+    customerId: existing.customerId,
+    eventType: 'support.conversation.updated',
+    previousState: { status: existing.status, priority: existing.priority },
+    newState: { status, priority },
+    outcome: 'success',
+  })
+  revalidatePath('/admin/support')
+  flash(`/admin/support?id=${encodeURIComponent(conversationId)}`, 'Conversation updated.')
+}
