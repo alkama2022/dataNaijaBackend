@@ -45,7 +45,18 @@ export default async function SupportInboxPage({
           internalNotes: { orderBy: { createdAt: 'asc' }, include: { author: { select: { fullName: true } } } },
         },
       })
-    : conversations[0] ?? null
+    : conversations[0]
+      ? await prisma.supportConversation.findUnique({
+          where: { id: conversations[0].id },
+          include: {
+            customer: true,
+            assignedAgent: { select: { id: true, fullName: true } },
+            messages: { orderBy: { createdAt: 'asc' }, include: { attachments: true } },
+            tickets: { orderBy: { createdAt: 'desc' } },
+            internalNotes: { orderBy: { createdAt: 'asc' }, include: { author: { select: { fullName: true } } } },
+          },
+        })
+      : null
 
   if (selected) {
     await prisma.$transaction([
