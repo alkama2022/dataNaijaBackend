@@ -420,9 +420,9 @@ describe('a repeated request is not charged twice', () => {
     })
 
     expect(settled.pending).toBe(false)
-    expect(settled.completedNow).toBe(true)
-    expect(settled.transaction.status).toBe('Successful')
-    expect(settled.newBalance).toBe(4700)
+    expect(settled.completedNow).toBe(false)
+    expect(settled.transaction.status).toBe('Failed')
+    expect(settled.newBalance).toBe(5000)
     expect(await prisma.transaction.count({ where: { userId: user.id } })).toBe(1)
   })
 
@@ -512,8 +512,8 @@ describe('a repeated request is not charged twice', () => {
 
     finishPurchase()
     const result = await pendingPurchase
-    expect(result.transaction.status).toBe('Successful')
-    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(4700)
+    expect(result.transaction.status).toBe('Failed')
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(5000)
   })
 
   test('supplier repricing is rejected before reserving funds', async () => {

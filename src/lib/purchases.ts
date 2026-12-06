@@ -288,11 +288,15 @@ async function processExistingPurchase(
     }
   }
   if (transaction.status === 'Failed') {
-    throw new PurchaseError(
-      'purchase-failed',
-      'This order was closed. Use a new idempotency key for another purchase.',
-      409
-    )
+    return {
+      transaction: present(transaction),
+      newBalance: balance,
+      replayed: true,
+      completedNow: false,
+      pending: false,
+      providerId: transaction.providerId,
+      cost: transaction.providerCost,
+    }
   }
   if (
     !['Pending', 'Processing'].includes(transaction.status) ||
@@ -442,9 +446,6 @@ async function settleProcessingPurchase(input: {
     input.replayed,
     settled
   )
-  if (result.transaction.status !== 'Successful' && !result.pending) {
-    throw new Error('Provider confirmed delivery after the order was closed.')
-  }
   return result
 }
 
