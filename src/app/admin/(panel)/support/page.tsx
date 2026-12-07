@@ -7,7 +7,7 @@ import { supportReplyAction, supportUpdateAction, supportNoteAction } from '../.
 export default async function SupportInboxPage({
   searchParams,
 }: {
-  searchParams: { id?: string; q?: string; status?: string; msg?: string; error?: string }
+  searchParams: { id?: string; q?: string; status?: string; priority?: string; assigned?: string; msg?: string; error?: string }
 }) {
   const admin = await requireAdmin()
   const search = searchParams.q ?? ''
