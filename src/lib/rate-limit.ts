@@ -30,7 +30,10 @@ let nextCleanupAt = 0
  * and multiple server instances stay roughly consistent.
  */
 const MEMORY_TTL_MS = 1_000
-const memoryCache = new Map<string, { count: number; resetAt: number }>()
+const memoryCache = new Map<
+  string,
+  { count: number; resetAt: number; expiresAt: number }
+>()
 
 /** Atomically consumes a shared PostgreSQL fixed-window rate-limit bucket. */
 export async function consume(
@@ -46,7 +49,7 @@ export async function consume(
 
   // Fast path: serve from memory when the bucket is fresh and under limit.
   const cached = memoryCache.get(key)
-  if (cached && now < cached.resetAt) {
+  if (cached && now < cached.expiresAt && now < cached.resetAt) {
     if (cached.count < options.limit) {
       cached.count++
       memoryCache.set(key, cached)
@@ -92,7 +95,11 @@ export async function consume(
   const resetAt = bucket.resetAt.getTime()
 
   // Populate the in-memory fast path from the authoritative DB result.
-  memoryCache.set(key, { count: bucket.count, resetAt })
+  memoryCache.set(key, {
+    count: bucket.count,
+    resetAt,
+    expiresAt: Math.min(resetAt, now + MEMORY_TTL_MS),
+  })
 
   return {
     allowed,
@@ -103,5 +110,6 @@ export async function consume(
 
 /** Clears a bucket, primarily for isolated tests. */
 export async function resetRateLimit(key: string): Promise<void> {
+  memoryCache.delete(key)
   await prisma.rateLimitBucket.deleteMany({ where: { key } })
 }
