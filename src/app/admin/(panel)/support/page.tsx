@@ -102,7 +102,7 @@ export default async function SupportInboxPage({
         {conversations.length} {conversations.length === 1 ? 'conversation' : 'conversations'}
         {search || status !== 'All' || priority !== 'All' || assigned !== 'All' ? ' match these filters' : ' in your inbox'}
       </p>
-      <div className="support-inbox">
+      <div className={`support-inbox${selected ? ' has-selection' : ''}`}>
         <div className="card support-list">
           {conversations.map((conversation) => {
             const last = conversation.messages[0]
@@ -132,6 +132,17 @@ export default async function SupportInboxPage({
         <div className="card support-thread">
           {selected ? (
             <>
+              <Link
+                className="support-back-link"
+                href={`/admin/support${status !== 'All' || priority !== 'All' || assigned !== 'All' || search ? `?${new URLSearchParams({
+                  ...(status !== 'All' ? { status } : {}),
+                  ...(priority !== 'All' ? { priority } : {}),
+                  ...(assigned !== 'All' ? { assigned } : {}),
+                  ...(search ? { q: search } : {}),
+                }).toString()}` : ''}`}
+              >
+                ← All conversations
+              </Link>
               <div className="support-thread-head">
                 <div>
                   <strong>{selected.customer.fullName}</strong>
