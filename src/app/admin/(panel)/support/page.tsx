@@ -12,9 +12,14 @@ export default async function SupportInboxPage({
   const admin = await requireAdmin()
   const search = searchParams.q ?? ''
   const status = searchParams.status ?? 'All'
+  const priority = searchParams.priority ?? 'All'
+  const assigned = searchParams.assigned ?? 'All'
   const conversations = await prisma.supportConversation.findMany({
     where: {
       ...(status !== 'All' ? { status } : {}),
+      ...(priority !== 'All' ? { priority } : {}),
+      ...(assigned === 'Me' ? { assignedAgentId: admin.id } : {}),
+      ...(assigned === 'Unassigned' ? { assignedAgentId: null } : {}),
       ...(search ? {
         OR: [
           { customer: { fullName: { contains: search, mode: 'insensitive' } } },
@@ -79,15 +84,24 @@ export default async function SupportInboxPage({
     <>
       <PageHeader title="Support inbox" subtitle="Customer conversations and complaint history" />
       <Flash message={searchParams.msg} error={searchParams.error} />
-      <form method="get" className="row" style={{ marginBottom: 12 }}>
-        <input className="f" name="q" defaultValue={search} placeholder="Search customer, phone, email or message" style={{ maxWidth: 340 }} />
-        <button className="btn sm ghost" type="submit">Search</button>
+      <form method="get" className="support-filters">
+        <input className="f" name="q" defaultValue={search} placeholder="Search name, phone, email or message" aria-label="Search conversations" />
+        <select className="f" name="status" defaultValue={status} aria-label="Filter by status">
+          {['All', 'Open', 'Pending', 'Resolved', 'Reopened'].map((value) => <option key={value}>{value}</option>)}
+        </select>
+        <select className="f" name="priority" defaultValue={priority} aria-label="Filter by priority">
+          {['All', 'Low', 'Normal', 'High', 'Urgent'].map((value) => <option key={value}>{value}</option>)}
+        </select>
+        <select className="f" name="assigned" defaultValue={assigned} aria-label="Filter by assignment">
+          <option>All</option><option value="Me">Assigned to me</option><option value="Unassigned">Unassigned</option>
+        </select>
+        <button className="btn sm" type="submit">Apply filters</button>
+        <Link className="btn sm ghost" href="/admin/support">Clear</Link>
       </form>
-      <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
-        {['All', 'Open', 'Pending', 'Resolved', 'Reopened'].map((filter) => (
-          <Link key={filter} className={status === filter ? 'chip on' : 'chip'} href={`/admin/support?status=${filter}${search ? `&q=${encodeURIComponent(search)}` : ''}`}>{filter}</Link>
-        ))}
-      </div>
+      <p className="support-result-count" aria-live="polite">
+        {conversations.length} {conversations.length === 1 ? 'conversation' : 'conversations'}
+        {search || status !== 'All' || priority !== 'All' || assigned !== 'All' ? ' match these filters' : ' in your inbox'}
+      </p>
       <div className="support-inbox">
         <div className="card support-list">
           {conversations.map((conversation) => {
@@ -106,8 +120,9 @@ export default async function SupportInboxPage({
                 <div className="support-preview">{last?.body ?? conversation.subject ?? 'No messages'}</div>
                 <div className="support-meta">
                   <span className="pill p-n">{conversation.status}</span>
-                  <span className="mut">{conversation.priority}</span>
+                  <span className={`support-priority priority-${conversation.priority.toLowerCase()}`}>{conversation.priority}</span>
                 </div>
+                <span className="support-assignee">{conversation.assignedAgent?.fullName ?? 'Unassigned'}</span>
               </Link>
             )
           })}
@@ -120,7 +135,7 @@ export default async function SupportInboxPage({
               <div className="support-thread-head">
                 <div>
                   <strong>{selected.customer.fullName}</strong>
-                  <div className="mut">{selected.category} · {selected.priority}</div>
+                  <div className="mut">{selected.customer.phone} · {selected.category} · {selected.priority}</div>
                 </div>
                 <span className="pill p-n">{selected.status}</span>
               </div>

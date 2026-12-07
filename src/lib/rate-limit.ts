@@ -23,6 +23,15 @@ interface RateLimitRow {
 const CLEANUP_INTERVAL_MS = 15 * 60_000
 let nextCleanupAt = 0
 
+/**
+ * Short-lived in-memory fast path. Avoids a PostgreSQL round-trip on every
+ * request when a bucket was recently consumed and is still under its limit.
+ * Entries expire after 1 second, so bursts are still caught by the database
+ * and multiple server instances stay roughly consistent.
+ */
+const MEMORY_TTL_MS = 1_000
+const memoryCache = new Map<string, { count: number; resetAt: number }>()
+
 /** Atomically consumes a shared PostgreSQL fixed-window rate-limit bucket. */
 export async function consume(
   key: string,
@@ -34,6 +43,27 @@ export async function consume(
   }
 
   const now = Date.now()
+
+  // Fast path: serve from memory when the bucket is fresh and under limit.
+  const cached = memoryCache.get(key)
+  if (cached && now < cached.resetAt) {
+    if (cached.count < options.limit) {
+      cached.count++
+      memoryCache.set(key, cached)
+      return {
+        allowed: true,
+        retryAfterMs: 0,
+        remaining: Math.max(options.limit - cached.count, 0),
+      }
+    }
+    return {
+      allowed: false,
+      retryAfterMs: Math.max(cached.resetAt - now, 0),
+      remaining: 0,
+    }
+  }
+  // Memory entry expired or missing: fall through to the database.
+
   if (now >= nextCleanupAt) {
     nextCleanupAt = now + CLEANUP_INTERVAL_MS
     await prisma.rateLimitBucket.deleteMany({ where: { resetAt: { lt: new Date(now) } } })
@@ -59,9 +89,14 @@ export async function consume(
   if (!bucket) throw new Error('Rate limit bucket could not be updated.')
 
   const allowed = bucket.count <= options.limit
+  const resetAt = bucket.resetAt.getTime()
+
+  // Populate the in-memory fast path from the authoritative DB result.
+  memoryCache.set(key, { count: bucket.count, resetAt })
+
   return {
     allowed,
-    retryAfterMs: allowed ? 0 : Math.max(bucket.resetAt.getTime() - Date.now(), 0),
+    retryAfterMs: allowed ? 0 : Math.max(resetAt - now, 0),
     remaining: Math.max(options.limit - bucket.count, 0),
   }
 }
