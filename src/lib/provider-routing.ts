@@ -75,6 +75,7 @@ export async function selectProviderForPlan(input: {
       reliability: stats?.reliability ?? 100,
       faultRate: stats?.faultRate ?? 0,
       availability: provider.uptimePercent,
+      avgResponseMs: 0,
       supportedNetworks: Array.isArray(provider.supportedNetworks)
         ? provider.supportedNetworks.filter(
             (value): value is string => typeof value === 'string'

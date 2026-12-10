@@ -365,6 +365,8 @@ export interface ProviderHealthRow {
   faultRate: number
   /** Uptime from the health checks, 0-100. */
   availability: number
+  /** Average provider API response time from recent health checks, ms. */
+  avgResponseMs: number
   weekOrders: number
   dayOrders: number
   lastFailure: string | null
@@ -381,7 +383,7 @@ export async function getProviderHealth(
     orderBy: { name: 'asc' },
   })
 
-  const [week, day] = await Promise.all([
+  const [week, day, healthChecks] = await Promise.all([
     prisma.transaction.findMany({
       where: {
         typeKey: 'd',
@@ -396,6 +398,13 @@ export async function getProviderHealth(
       },
       select: { providerId: true, status: true },
     }),
+    prisma.providerHealthCheck.findMany({
+      where: {
+        checkedAt: { gte: new Date(now.getTime() - 7 * 86_400_000) },
+        responseMs: { not: null },
+      },
+      select: { providerId: true, responseMs: true },
+    }),
   ])
 
   const countFor = (
@@ -408,6 +417,18 @@ export async function getProviderHealth(
         row.providerId === providerId && (!status || row.status === status)
     ).length
 
+  const responseTimesByProvider = new Map<string, number[]>()
+  for (const check of healthChecks) {
+    const times = responseTimesByProvider.get(check.providerId) ?? []
+    if (check.responseMs !== null) times.push(check.responseMs)
+    responseTimesByProvider.set(check.providerId, times)
+  }
+  const avgResponseMsFor = (providerId: string): number => {
+    const times = responseTimesByProvider.get(providerId)
+    if (!times || times.length === 0) return 0
+    return times.reduce((sum, value) => sum + value, 0) / times.length
+  }
+
   return providers.map((provider) => {
     const weekTotal = countFor(week, provider.id)
     const weekGood = countFor(week, provider.id, 'Successful')
@@ -416,6 +437,7 @@ export async function getProviderHealth(
 
     const reliability = weekTotal === 0 ? 100 : (weekGood / weekTotal) * 100
     const faultRate = dayTotal === 0 ? 0 : (dayBad / dayTotal) * 100
+    const avgResponseMs = avgResponseMsFor(provider.id)
     const low = provider.walletBalance < 10_000
 
     return {
@@ -427,6 +449,7 @@ export async function getProviderHealth(
       reliability,
       faultRate,
       availability: provider.uptimePercent,
+      avgResponseMs,
       weekOrders: weekTotal,
       dayOrders: dayTotal,
       lastFailure: provider.lastFailureAt
@@ -508,6 +531,7 @@ export async function getProviderRanking(
       reliability: stats?.reliability ?? 100,
       faultRate: stats?.faultRate ?? 0,
       availability: provider.uptimePercent,
+      avgResponseMs: stats?.avgResponseMs ?? 0,
       supportedNetworks: supportedNetworks(provider),
       supportedServices: supportedServices(provider),
       maxSingleTransaction: typeof provider.maxSingleTransaction === 'number'

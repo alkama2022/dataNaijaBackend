@@ -234,6 +234,7 @@ async function selectLiveProviderPrice(
       reliability: health?.reliability ?? 100,
       faultRate: health?.faultRate ?? 0,
       availability: health?.availability ?? provider.uptimePercent,
+      avgResponseMs: 0,
       supportedNetworks: Array.isArray(provider.supportedNetworks)
         ? provider.supportedNetworks.filter(
             (value): value is string => typeof value === 'string'
@@ -252,7 +253,11 @@ async function selectLiveProviderPrice(
         : 0,
     }
   })
-  const ranked = rankProviders(candidates, weights, mode)
+  const ranked = rankProviders(candidates, weights, mode, {
+    networkName: plan.network.name,
+    serviceType: 'data',
+    sellPrice: plan.price,
+  })
   const selected = ranked[0] ? byProvider.get(ranked[0].providerId) : null
   if (!selected) {
     throw new PricingError(

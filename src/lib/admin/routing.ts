@@ -31,6 +31,8 @@ export interface ProviderCandidate {
   faultRate: number
   /** Uptime from the health checks, 0-100. */
   availability: number
+  /** Average API response time from recent health checks, ms. 0 = unknown. */
+  avgResponseMs: number
   /** Networks this provider can serve. Empty means every active network. */
   supportedNetworks: string[]
   /** Services this provider can serve. Empty means every known service. */
@@ -141,12 +143,18 @@ export function rankProviders(
     1
 
   const scored: RankedProvider[] = eligible.map((candidate) => {
-    const score =
+    const baseScore =
       (weights.price * (cheapest / candidate.cost) +
         weights.reliability * clamp((candidate.reliability - 90) / 10) +
         weights.fault * (1 - clamp(candidate.faultRate / 5)) +
         weights.availability * clamp((candidate.availability - 90) / 10)) /
       totalWeight
+    // Slower providers are deprioritised; unknown response times are not penalised.
+    const responsiveness =
+      candidate.avgResponseMs > 0
+        ? Math.max(0.5, Math.min(1, 1 - (candidate.avgResponseMs - 2000) / 8000))
+        : 1
+    const score = baseScore * responsiveness
 
     return { ...candidate, score }
   })

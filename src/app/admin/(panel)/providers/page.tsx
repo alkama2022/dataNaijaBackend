@@ -5,7 +5,7 @@ import {
   healthBadge,
 } from '@/lib/admin/health'
 import { getProviderCredentialStatus, validateProviderConfig } from '@/lib/admin/provider-config'
-import { getSettings, settingNumber } from '@/lib/admin/settings'
+import { getSettings, settingNumber, getProviderHealth } from '@/lib/admin/settings'
 import { naira } from '@/lib/admin/analytics'
 import { Flash, Note, PageHeader, EmptyRow } from '../../_components/page-parts'
 import {
