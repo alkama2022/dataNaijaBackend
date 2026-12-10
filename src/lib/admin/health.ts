@@ -13,11 +13,7 @@
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { writeAuditLog } from '@/lib/audit'
-import {
-  type Provider,
-  type Prisma,
-  ProviderHealthCheck as HealthCheckModel,
-} from '@prisma/client'
+import { type Provider, type Prisma } from '@prisma/client'
 
 export type HealthCheckStatus = 'healthy' | 'degraded' | 'unavailable'
 

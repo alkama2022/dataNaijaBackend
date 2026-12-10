@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/admin/session'
-import { writeAuditLog } from '@/lib/audit'
 import { runProviderHealthCheck } from '@/lib/admin/health'
 
 export const dynamic = 'force-dynamic'

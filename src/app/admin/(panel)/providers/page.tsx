@@ -3,7 +3,6 @@ import { prisma } from '@/lib/prisma'
 import {
   getProviderHealthSnapshots,
   healthBadge,
-  type HealthCheckStatus,
 } from '@/lib/admin/health'
 import { getProviderCredentialStatus, validateProviderConfig } from '@/lib/admin/provider-config'
 import { getSettings, settingNumber } from '@/lib/admin/settings'
@@ -174,7 +173,6 @@ export default async function AdminProvidersPage({
     misconfigured: providers.filter((p) => !p.credentialConfigured).length,
   }
 
-  const smart = settings['routing.mode'] !== 'cheap'
   const weights = {
     price: settingNumber(settings, 'routing.weight.price', 40),
     reliability: settingNumber(settings, 'routing.weight.reliability', 30),
@@ -315,7 +313,7 @@ export default async function AdminProvidersPage({
         </h2>
 
         {providers.length === 0 ? (
-          <EmptyRow columns={7} children="No providers configured yet." />
+          <EmptyRow columns={7}>No providers configured yet.</EmptyRow>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table
@@ -659,7 +657,7 @@ export default async function AdminProvidersPage({
           Orders are routed to the provider with the best smart score — cost,
           reliability, fault rate and availability — while skipping
           providers that are switched off, down, short of balance, or
-          incompatible with the bundle's network. Routing priorities tilt
+          incompatible with the bundle network. Routing priorities tilt
           the score toward a preferred supplier.
         </p>
 
