@@ -542,6 +542,22 @@ export async function addProvider(formData: FormData) {
   const purchasePath = text(formData, 'purchasePath') || '/purchase'
   const verifyPath = text(formData, 'verifyPath') || '/verify-delivery'
   const timeoutMs = Number(text(formData, 'timeoutMs') || '15000')
+  const supportedNetworksRaw = text(formData, 'supportedNetworks')
+  const supportedServicesRaw = text(formData, 'supportedServices')
+  const supportedNetworks: string[] =
+    supportedNetworksRaw === ''
+      ? []
+      : supportedNetworksRaw
+          .split(',')
+          .map((value) => value.trim().toUpperCase())
+          .filter((value) => value.length > 0)
+  const supportedServices: string[] =
+    supportedServicesRaw === ''
+      ? []
+      : supportedServicesRaw
+          .split(',')
+          .map((value) => value.trim().toLowerCase())
+          .filter((value) => value.length > 0)
   if (name.length < 2 || name.length > 80) {
     fail('/admin/providers', 'Enter a valid provider name.')
   }
@@ -571,6 +587,8 @@ export async function addProvider(formData: FormData) {
       purchasePath,
       verifyPath,
       timeoutMs,
+      supportedNetworks,
+      supportedServices,
       isActive: true,
     },
   })
@@ -582,6 +600,244 @@ export async function addProvider(formData: FormData) {
   })
   revalidatePath('/admin/providers')
   flash('/admin/providers', `${name} added. Set ${apiKeyEnv} in the server environment.`)
+}
+
+export async function editProvider(formData: FormData) {
+  await requireAdmin()
+  const providerId = text(formData, 'providerId')
+  const name = text(formData, 'name')
+  const baseUrl = text(formData, 'baseUrl')
+  const apiKeyEnv = text(formData, 'apiKeyEnv')
+  const resolvePath = text(formData, 'resolvePath') || '/resolve-bundle'
+  const purchasePath = text(formData, 'purchasePath') || '/purchase'
+  const verifyPath = text(formData, 'verifyPath') || '/verify-delivery'
+  const timeoutMs = Number(text(formData, 'timeoutMs') || '15000')
+  const walletLowThreshold = Number(text(formData, 'walletLowThreshold') || '10000')
+  const maxSingleTransactionRaw = text(formData, 'maxSingleTransaction')
+  const maxSingleTransaction =
+    maxSingleTransactionRaw === '' ? null : Number(maxSingleTransactionRaw)
+  const defaultRoutingPriority = Number(
+    text(formData, 'defaultRoutingPriority') || '0'
+  )
+  const supportedNetworksRaw = text(formData, 'supportedNetworks')
+  const supportedServicesRaw = text(formData, 'supportedServices')
+
+  if (!providerId) fail('/admin/providers', 'Provider not specified.')
+  if (name.length < 2 || name.length > 80) {
+    fail('/admin/providers', 'Enter a valid provider name.')
+  }
+  if (!apiKeyEnv || !/^[A-Z][A-Z0-9_]*$/.test(apiKeyEnv)) {
+    fail('/admin/providers', 'Use an environment variable name such as PROVIDER_A_API_KEY.')
+  }
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl)
+      if (url.protocol !== 'https:' && process.env.NODE_ENV === 'production') {
+        fail('/admin/providers', 'Production provider URLs must use HTTPS.')
+      }
+    } catch {
+      fail('/admin/providers', 'Enter a valid provider base URL.')
+    }
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) {
+    fail('/admin/providers', 'Timeout must be between 1,000 and 120,000 milliseconds.')
+  }
+  if (!Number.isSafeInteger(walletLowThreshold) || walletLowThreshold < 0) {
+    fail('/admin/providers', 'Enter a valid wallet low threshold.')
+  }
+  if (
+    maxSingleTransaction !== null &&
+    (!Number.isSafeInteger(maxSingleTransaction) || maxSingleTransaction <= 0)
+  ) {
+    fail('/admin/providers', 'Enter a valid maximum single transaction amount.')
+  }
+  if (!Number.isSafeInteger(defaultRoutingPriority)) {
+    fail('/admin/providers', 'Enter a valid routing priority.')
+  }
+
+  const supportedNetworks: string[] =
+    supportedNetworksRaw === ''
+      ? []
+      : supportedNetworksRaw
+          .split(',')
+          .map((value) => value.trim().toUpperCase())
+          .filter((value) => value.length > 0)
+  const supportedServices: string[] =
+    supportedServicesRaw === ''
+      ? []
+      : supportedServicesRaw
+          .split(',')
+          .map((value) => value.trim().toLowerCase())
+          .filter((value) => value.length > 0)
+
+  const previous = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!previous) fail('/admin/providers', 'Provider not found.')
+
+  const credentialRotated = previous.apiKeyEnv !== apiKeyEnv
+
+  await prisma.provider.update({
+    where: { id: providerId },
+    data: {
+      name,
+      baseUrl: baseUrl || null,
+      apiKeyEnv,
+      resolvePath,
+      purchasePath,
+      verifyPath,
+      timeoutMs,
+      walletLowThreshold: Math.round(walletLowThreshold),
+      maxSingleTransaction,
+      defaultRoutingPriority,
+      supportedNetworks,
+      supportedServices,
+      ...(credentialRotated ? { credentialLastRotatedAt: new Date() } : {}),
+    },
+  })
+  revalidatePath('/admin/providers')
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.provider.updated',
+    outcome: 'success',
+    previousState: {
+      name: previous.name,
+      apiKeyEnv: previous.apiKeyEnv,
+      baseUrl: previous.baseUrl,
+      isActive: previous.isActive,
+    },
+    newState: {
+      name,
+      apiKeyEnv,
+      baseUrl: baseUrl || null,
+      credentialRotated,
+    },
+    metadata: { providerId },
+  })
+  flash(
+    '/admin/providers',
+    `${name} updated.${credentialRotated ? ` New credential variable ${apiKeyEnv} must be set on the server.` : ''}`
+  )
+}
+
+export async function deleteProvider(formData: FormData) {
+  await requireAdmin()
+  const providerId = text(formData, 'providerId')
+  if (!providerId) fail('/admin/providers', 'Provider not specified.')
+
+  const provider = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!provider) fail('/admin/providers', 'Provider not found.')
+
+  const hasTransactions = await prisma.transaction.findFirst({
+    where: { providerId },
+    select: { id: true },
+  })
+  if (hasTransactions) {
+    fail(
+      '/admin/providers',
+      `${provider.name} cannot be removed because it has recorded transactions. Switch it off instead.`
+    )
+  }
+
+  await prisma.provider.delete({ where: { id: providerId } })
+  revalidatePath('/admin/providers')
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.provider.deleted',
+    outcome: 'success',
+    metadata: { providerId, providerName: provider.name },
+  })
+  flash('/admin/providers', `${provider.name} removed.`)
+}
+
+export async function testProviderConnection(formData: FormData) {
+  const admin = await requireAdmin()
+  const providerId = text(formData, 'providerId')
+  const provider = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!provider) fail('/admin/providers', 'Provider not found.')
+
+  const plans = await prisma.dataPlan.findMany({
+    where: { isActive: true },
+    include: { network: { select: { name: true } } },
+    take: 1,
+  })
+  const plan = plans[0]
+  if (!plan) fail('/admin/providers', 'No active plan available to test against.')
+
+  const { runProviderHealthCheck } = await import('@/lib/admin/health')
+  const result = await runProviderHealthCheck(providerId, {
+    actorType: 'admin',
+    actorId: admin.id,
+  })
+
+  revalidatePath('/admin/providers')
+  flash(
+    '/admin/providers',
+    `${provider.name} connection test: ${result.status}.${
+      result.error ? ` (${result.error})` : ''
+    }`
+  )
+}
+
+export async function runAllHealthChecksAction() {
+  await requireAdmin()
+  const { runAllProviderHealthChecks } = await import('@/lib/admin/health')
+  const results = await runAllProviderHealthChecks({ actorType: 'admin' })
+  const failures = results.filter((result) => result.status === 'unavailable')
+  revalidatePath('/admin/providers')
+  flash(
+    '/admin/providers',
+    `Health check complete: ${results.length} provider(s) checked, ${failures.length} unavailable.`
+  )
+}
+
+export async function setProviderRoutingPriority(formData: FormData) {
+  await requireAdmin()
+  const providerId = text(formData, 'providerId')
+  const networkId = text(formData, 'networkId') || null
+  const planId = text(formData, 'planId') || null
+  const priorityRaw = text(formData, 'priority')
+  const priority = Number(priorityRaw)
+  const isActive = text(formData, 'isActive') === 'true'
+
+  if (!providerId) fail('/admin/providers', 'Provider not specified.')
+  if (!Number.isSafeInteger(priority) || priority < 0 || priority > 1000) {
+    fail('/admin/providers', 'Enter a valid priority between 0 and 1000.')
+  }
+  if (!networkId && !planId) {
+    fail('/admin/providers', 'Choose a network or a plan to scope the priority to.')
+  }
+
+  const provider = await prisma.provider.findUnique({ where: { id: providerId } })
+  if (!provider) fail('/admin/providers', 'Provider not found.')
+  if (networkId) {
+    const network = await prisma.network.findUnique({ where: { id: networkId } })
+    if (!network) fail('/admin/providers', 'Choose an existing network.')
+  }
+  if (planId) {
+    const plan = await prisma.dataPlan.findUnique({ where: { id: planId } })
+    if (!plan) fail('/admin/providers', 'Choose an existing plan.')
+  }
+
+  const existing = await prisma.providerRoutingPriority.findFirst({
+    where: { providerId, networkId, planId },
+  })
+  if (existing) {
+    await prisma.providerRoutingPriority.update({
+      where: { id: existing.id },
+      data: { priority, isActive },
+    })
+  } else {
+    await prisma.providerRoutingPriority.create({
+      data: { providerId, networkId, planId, priority, isActive },
+    })
+  }
+  revalidatePath('/admin/providers')
+  await writeAuditLog({
+    actorType: 'admin',
+    eventType: 'admin.provider.routing_priority.updated',
+    outcome: 'success',
+    metadata: { providerId, networkId, planId, priority, isActive },
+  })
+  flash('/admin/providers', 'Routing priority saved.')
 }
 
 export async function savePaymentMethod(formData: FormData) {

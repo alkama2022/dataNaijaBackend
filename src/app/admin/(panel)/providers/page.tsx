@@ -1,42 +1,178 @@
 import Link from 'next/link'
 import { prisma } from '@/lib/prisma'
 import {
-  getProviderHealth,
-  getProviderRanking,
-  naira,
-} from '@/lib/admin/analytics'
+  getProviderHealthSnapshots,
+  healthBadge,
+  type HealthCheckStatus,
+} from '@/lib/admin/health'
+import { getProviderCredentialStatus, validateProviderConfig } from '@/lib/admin/provider-config'
 import { getSettings, settingNumber } from '@/lib/admin/settings'
-import { Flash, Note, PageHeader } from '../../_components/page-parts'
+import { naira } from '@/lib/admin/analytics'
+import { Flash, Note, PageHeader, EmptyRow } from '../../_components/page-parts'
 import {
-  saveRoutingSettings,
+  addProvider,
   toggleProviderActive,
   toggleProviderOutage,
   recordProviderBalance,
-  addProvider,
+  editProvider,
+  deleteProvider,
+  testProviderConnection,
+  runAllHealthChecksAction,
+  saveRoutingSettings,
 } from '../../actions'
 
+interface ProviderRow {
+  id: string
+  name: string
+  baseUrl: string | null
+  apiKeyEnv: string | null
+  credentialConfigured: boolean
+  credentialIssue: string | null
+  resolvePath: string
+  purchasePath: string
+  verifyPath: string
+  timeoutMs: number
+  isActive: boolean
+  isDown: boolean
+  walletBalance: number
+  walletLowThreshold: number
+  maxSingleTransaction: number | null
+  healthStatus: string | null
+  lastHealthCheckAt: Date | null
+  uptimePercent: number
+  defaultRoutingPriority: number
+  supportedNetworks: string[]
+  supportedServices: string[]
+  lastFailureAt: Date | null
+  latestStatus: string | null
+  latestResponseMs: number | null
+  latestError: string | null
+  consecutiveFailures: number
+  configIssues: Array<{ field: string; message: string }>
+  weekTransactions: number
+  costs: Array<{ planId: string; cost: number }>
+}
+
 /**
- * The Providers tab: who takes an order, how healthy they are and how the
- * routing rules are set up.
+ * The Providers tab: provider configuration, credential status, health
+ * monitoring, intelligent routing and pricing intelligence.
  */
 export default async function AdminProvidersPage({
   searchParams,
 }: {
   searchParams: { msg?: string; error?: string; plan?: string }
 }) {
-  const [health, plans, settings] = await Promise.all([
-    getProviderHealth(),
+  const [providersRaw, plans, settings, snapshots] = await Promise.all([
+    prisma.provider.findMany({
+      orderBy: { name: 'asc' },
+      include: {
+        _count: {
+          select: {
+            transactions: {
+              where: {
+                date: { gte: new Date(Date.now() - 7 * 24 * 3_600_000) },
+              },
+            },
+          },
+        },
+        costs: { select: { planId: true, cost: true } },
+        routingPriorities: {
+          where: { isActive: true },
+          orderBy: { priority: 'desc' },
+          take: 3,
+        },
+      },
+    }),
     prisma.dataPlan.findMany({
       include: { network: { select: { name: true } } },
-      orderBy: { price: 'asc' },
+      orderBy: [{ network: { name: 'asc' } }, { price: 'asc' }],
     }),
     getSettings(),
+    getProviderHealthSnapshots(),
   ])
 
-  const selectedPlanId = searchParams.plan ?? plans[0]?.id ?? ''
-  const ranking = selectedPlanId
-    ? await getProviderRanking(selectedPlanId)
-    : { planName: '', ranked: [] }
+  const snapshotById = new Map(
+    snapshots.map((snapshot) => [snapshot.id, snapshot])
+  )
+
+  const providers: ProviderRow[] = providersRaw.map((provider) => {
+    const credential = getProviderCredentialStatus({
+      apiKeyEnv: provider.apiKeyEnv,
+      credentialLastRotatedAt: provider.credentialLastRotatedAt,
+      baseUrl: provider.baseUrl,
+    })
+    const configIssues = validateProviderConfig({
+      baseUrl: provider.baseUrl,
+      apiKeyEnv: provider.apiKeyEnv ?? '',
+      resolvePath: provider.resolvePath,
+      purchasePath: provider.purchasePath,
+      verifyPath: provider.verifyPath,
+      timeoutMs: provider.timeoutMs,
+    })
+    const snapshot = snapshotById.get(provider.id)
+    const supportedNetworks: string[] = Array.isArray(
+      provider.supportedNetworks
+    )
+      ? provider.supportedNetworks.filter(
+          (value): value is string => typeof value === 'string'
+        )
+      : []
+    const supportedServices: string[] = Array.isArray(
+      provider.supportedServices
+    )
+      ? provider.supportedServices.filter(
+          (value): value is string => typeof value === 'string'
+        )
+      : []
+    return {
+      id: provider.id,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      apiKeyEnv: provider.apiKeyEnv,
+      credentialConfigured: credential.configured,
+      credentialIssue: credential.issue,
+      resolvePath: provider.resolvePath,
+      purchasePath: provider.purchasePath,
+      verifyPath: provider.verifyPath,
+      timeoutMs: provider.timeoutMs,
+      isActive: provider.isActive,
+      isDown: provider.isDown,
+      walletBalance: provider.walletBalance,
+      walletLowThreshold: provider.walletLowThreshold,
+      maxSingleTransaction: provider.maxSingleTransaction ?? null,
+      healthStatus: provider.healthStatus,
+      lastHealthCheckAt: provider.lastHealthCheckAt,
+      uptimePercent: provider.uptimePercent,
+      defaultRoutingPriority: provider.defaultRoutingPriority,
+      supportedNetworks,
+      supportedServices,
+      lastFailureAt: provider.lastFailureAt,
+      latestStatus: snapshot?.latestStatus ?? null,
+      latestResponseMs: snapshot?.latestResponseMs ?? null,
+      latestError: snapshot?.latestError ?? null,
+      consecutiveFailures: snapshot?.consecutiveFailures ?? 0,
+      configIssues,
+      weekTransactions: provider._count.transactions,
+      costs: provider.costs.map((cost) => ({ planId: cost.planId, cost: cost.cost })),
+    }
+  })
+
+  const counts = {
+    total: providers.length,
+    active: providers.filter((p) => p.isActive && !p.isDown).length,
+    degraded: providers.filter(
+      (p) => p.isActive && !p.isDown && p.latestStatus === 'degraded'
+    ).length,
+    unavailable: providers.filter(
+      (p) => p.isActive && !p.isDown && p.latestStatus === 'unavailable'
+    ).length,
+    down: providers.filter((p) => p.isDown).length,
+    off: providers.filter((p) => !p.isActive).length,
+    lowWallet: providers.filter(
+      (p) => p.walletBalance < p.walletLowThreshold
+    ).length,
+    misconfigured: providers.filter((p) => !p.credentialConfigured).length,
+  }
 
   const smart = settings['routing.mode'] !== 'cheap'
   const weights = {
@@ -46,32 +182,7 @@ export default async function AdminProvidersPage({
     availability: settingNumber(settings, 'routing.weight.availability', 10),
   }
 
-  const weightFields = [
-    {
-      name: 'weightPrice',
-      key: 'price' as const,
-      label: 'Price',
-      hint: 'Lower cost scores higher',
-    },
-    {
-      name: 'weightReliability',
-      key: 'reliability' as const,
-      label: 'Reliability',
-      hint: 'Delivery success, last 7 days',
-    },
-    {
-      name: 'weightFault',
-      key: 'fault' as const,
-      label: 'Fault rate',
-      hint: 'Errors and timeouts, last 24 hours',
-    },
-    {
-      name: 'weightAvailability',
-      key: 'availability' as const,
-      label: 'Availability',
-      hint: 'Uptime from health checks',
-    },
-  ]
+  const selectedPlanId = searchParams.plan ?? plans[0]?.id ?? ''
 
   return (
     <>
@@ -80,233 +191,536 @@ export default async function AdminProvidersPage({
         subtitle="Smart routing and data supplier health"
       />
       <Flash message={searchParams.msg} error={searchParams.error} />
+
       <Note>
-        Live data delivery can use multiple registered HTTP providers. Secrets
-        stay in server environment variables and are referenced by variable name.
+        Provider API credentials live in server environment variables
+        (for example `PROVIDER_A_API_KEY`) and are referenced by name. The
+        dashboard only shows whether a credential is configured — never its
+        value.
       </Note>
 
-      <div className="card" style={{ marginBottom: 18 }}>
-        <h2 style={{ fontSize: 17, fontWeight: 800 }}>Add data provider</h2>
-        <form action={addProvider} className="fgrid" style={{ marginTop: 12 }}>
-          <input className="f" name="name" placeholder="Provider name" required />
-          <input className="f" name="baseUrl" placeholder="https://provider.example.com" />
-          <input className="f" name="apiKeyEnv" placeholder="PROVIDER_A_API_KEY" required />
-          <input className="f" name="resolvePath" defaultValue="/resolve-bundle" />
-          <input className="f" name="purchasePath" defaultValue="/purchase" />
-          <input className="f" name="verifyPath" defaultValue="/verify-delivery" />
-          <input className="f" name="timeoutMs" inputMode="numeric" defaultValue="15000" />
-          <button className="btn" type="submit">Add provider</button>
+      {/* ── Summary ───────────────────────────────────────────── */}
+      <div className="kpis" style={{ marginBottom: 18 }}>
+        <div className="card">
+          <p className="mut">Configured providers</p>
+          <p className="k">{counts.total}</p>
+          <p className="mut">Across all networks</p>
+        </div>
+        <div className="card">
+          <p className="mut">Connected</p>
+          <p className="k p-s">{counts.active}</p>
+          <p className="mut">Healthy and routable</p>
+        </div>
+        <div className="card">
+          <p className="mut">Degraded</p>
+          <p className="k p-p">{counts.degraded}</p>
+          <p className="mut">Slow but reachable</p>
+        </div>
+        <div className="card">
+          <p className="mut">Unavailable</p>
+          <p className="k p-f">{counts.unavailable}</p>
+          <p className="mut">Failing health checks</p>
+        </div>
+        <div className="card">
+          <p className="mut">Switched off</p>
+          <p className="k p-n">{counts.off}</p>
+          <p className="mut">Excluded from routing</p>
+        </div>
+        <div className="card">
+          <p className="mut">Low wallet</p>
+          <p className="k p-f">{counts.lowWallet}</p>
+          <p className="mut">Below top-up threshold</p>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 10 }}>
+        <form action={runAllHealthChecksAction} className="row" style={{ gap: 10 }}>
+          <button className="btn sm" type="submit">Run health checks now</button>
+          <p className="mut" style={{ margin: 0 }}>
+            Verifies connectivity for every configured provider. Providers
+            that fail repeatedly are paused from routing until they recover.
+          </p>
         </form>
       </div>
 
-      <div className="two">
-        <div className="card">
-          <h2 style={{ fontSize: 17, fontWeight: 800 }}>Smart routing</h2>
-
-          <p className="mut" style={{ margin: '6px 0 10px' }}>
-            {smart
-              ? 'Preview scores compare configured cost, recorded delivery history, and configured uptime. Providers that are off, marked down, or short of recorded balance are excluded.'
-              : 'The preview ranks eligible providers by configured cost, using recorded delivery reliability to break ties.'}
+      {/* ── Add provider ──────────────────────────────────────── */}
+      <div className="card" style={{ marginBottom: 18 }}>
+        <h2 style={{ fontSize: 17, fontWeight: 800 }}>Add data provider</h2>
+        <form action={addProvider} className="fgrid" style={{ marginTop: 12 }}>
+          <input
+            className="f"
+            name="name"
+            placeholder="Provider name (e.g. Toppa)"
+            required
+          />
+          <input
+            className="f"
+            name="baseUrl"
+            placeholder="https://provider.example.com"
+          />
+          <input
+            className="f"
+            name="apiKeyEnv"
+            placeholder="PROVIDER_A_API_KEY"
+            required
+          />
+          <input
+            className="f"
+            name="resolvePath"
+            defaultValue="/resolve-bundle"
+            placeholder="/resolve-bundle"
+          />
+          <input
+            className="f"
+            name="purchasePath"
+            defaultValue="/purchase"
+            placeholder="/purchase"
+          />
+          <input
+            className="f"
+            name="verifyPath"
+            defaultValue="/verify-delivery"
+            placeholder="/verify-delivery"
+          />
+          <input
+            className="f"
+            name="timeoutMs"
+            inputMode="numeric"
+            defaultValue="15000"
+            placeholder="15000"
+          />
+          <input
+            className="f"
+            name="supportedNetworks"
+            placeholder="MTN, Airtel, Glo, 9mobile (leave blank for all)"
+          />
+          <input
+            className="f"
+            name="supportedServices"
+            placeholder="data, airtime (leave blank for all)"
+          />
+          <button className="btn" type="submit">Add provider</button>
+          <p className="mut" style={{ gridColumn: '1 / -1', fontSize: 12 }}>
+            Only the credential variable name is stored. Set the value of
+            {`PROVIDER_A_API_KEY`} on the server before the provider can be
+            used.
           </p>
-          <p className="mut" style={{ fontSize: 12, marginBottom: 10 }}>
-            Delivery history comes from recorded provider assignments; orders
-            without a provider ID are not included.
-          </p>
-
-          <form action={saveRoutingSettings}>
-            <p className="lb">How orders are routed</p>
-            <div className="row" style={{ flexWrap: 'wrap' }}>
-              {(
-                [
-                  ['smart', 'Smart score'],
-                  ['cheap', 'Cheapest only'],
-                ] as const
-              ).map(([mode, label]) => (
-                <label key={mode} className="row">
-                  <input
-                    type="radio"
-                    name="mode"
-                    value={mode}
-                    defaultChecked={settings['routing.mode'] === mode}
-                  />
-                  <span style={{ fontWeight: 700, fontSize: 13 }}>{label}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="fgrid" style={{ margin: '14px 0 8px' }}>
-              {weightFields.map((field) => (
-                <div key={field.name}>
-                  <div className="row sp">
-                    <label className="lb" htmlFor={field.name}>
-                      {field.label}
-                    </label>
-                    <b>{weights[field.key]}</b>
-                  </div>
-                  <input
-                    id={field.name}
-                    type="range"
-                    min="0"
-                    max="100"
-                    name={field.name}
-                    defaultValue={weights[field.key]}
-                  />
-                  <p className="mut" style={{ fontSize: 12 }}>
-                    {field.hint}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            <div className="row">
-              <button className="btn" type="submit">
-                Save routing rules
-              </button>
-            </div>
-          </form>
-
-          <h2 style={{ fontSize: 15, fontWeight: 800, margin: '14px 0 4px' }}>
-            Order of providers for {ranking.planName}
-          </h2>
-
-          {ranking.ranked.map((provider, index) => (
-            <div className="rk" key={provider.providerId}>
-              <span>#{index + 1}</span>
-              <span>{provider.name}</span>
-              <span>{naira(provider.cost)}</span>
-              <span className="row">
-                <span className="sb" style={{ flex: 1 }}>
-                  <i
-                    style={{
-                      width: smart
-                        ? `${Math.round(provider.score * 100)}%`
-                        : `${Math.round(
-                            (ranking.ranked[ranking.ranked.length - 1].cost /
-                              provider.cost) *
-                              100
-                          )}%`,
-                    }}
-                  />
-                </span>
-                <span className="mut">
-                  {smart
-                    ? provider.score.toFixed(2)
-                    : `${provider.reliability.toFixed(0)}%`}
-                </span>
-              </span>
-            </div>
-          ))}
-
-          {ranking.ranked.length === 0 ? (
-            <p className="bad" style={{ fontWeight: 700, padding: '8px 0' }}>
-              No provider can take this plan right now.
-            </p>
-          ) : null}
-
-          <p className="mut" style={{ marginTop: 10 }}>
-            This ranking is a cost and reliability preview. Standard purchases
-            are delivered by the configured DATA_PROVIDER adapter.
-          </p>
-        </div>
-
-        <div className="card">
-          <h2 style={{ fontSize: 17, fontWeight: 800, marginBottom: 6 }}>
-            Plan to rank
-          </h2>
-          <p className="mut">Pick the plan to see who would take an order.</p>
-          <div className="row wrap" style={{ marginTop: 12 }}>
-            {plans.map((plan) => (
-              <Link
-                key={plan.id}
-                href={`/admin/providers?plan=${plan.id}`}
-                className={plan.id === selectedPlanId ? 'chip on' : 'chip'}
-              >
-                {plan.network.name} {plan.gb}
-              </Link>
-            ))}
-          </div>
-        </div>
+        </form>
       </div>
 
-      <div className="kpis" style={{ marginTop: 18 }}>
-        {health.map((provider) => (
-          <div className="card" key={provider.id}>
-            <div className="row sp">
-              <h2 style={{ fontSize: 17, fontWeight: 800 }}>{provider.name}</h2>
-              <form action={toggleProviderActive}>
-                <input type="hidden" name="providerId" value={provider.id} />
-                <button
-                  className={provider.isActive ? 'sw on' : 'sw'}
-                  aria-label={`Switch ${provider.name} on or off`}
-                  type="submit"
-                />
-              </form>
-            </div>
+      {/* ── Provider list ─────────────────────────────────────── */}
+      <div className="card">
+        <h2 style={{ fontSize: 17, fontWeight: 800, marginBottom: 10 }}>
+          Provider registry
+        </h2>
 
-            <p style={{ marginTop: 6 }}>
-              <span className={provider.stateClass}>{provider.state}</span>
-            </p>
-
-            <p className="mut" style={{ marginTop: 12 }}>
-              Wallet balance
-            </p>
-            <p className={`k ${provider.walletBalance < 10_000 ? 'bad' : 'ok'}`}>
-              {naira(provider.walletBalance)}
-            </p>
-            <p className={`mut ${provider.walletBalance < 10_000 ? 'bad' : 'ok'}`}>
-              {provider.balanceWarning}
-            </p>
-
-            <div className="m4">
-              <div>
-                <span>Reliability (7 days)</span>
-                {provider.weekOrders
-                  ? `${provider.reliability.toFixed(1)}% (${provider.weekOrders} orders)`
-                  : 'No routed orders'}
-              </div>
-              <div>
-                <span>Fault rate (24 hours)</span>
-                {provider.dayOrders
-                  ? `${provider.faultRate.toFixed(1)}% (${provider.dayOrders} orders)`
-                  : 'No routed orders'}
-              </div>
-              <div>
-                <span>Configured uptime</span>
-                {provider.availability.toFixed(1)}%
-              </div>
-              <div>
-                <span>Last failure</span>
-                {provider.lastFailure
-                  ? new Date(provider.lastFailure).toLocaleDateString('en-NG')
-                  : 'None'}
-              </div>
-            </div>
-
-            <div className="row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
-              <form action={recordProviderBalance} className="row">
-                <input type="hidden" name="providerId" value={provider.id} />
-                <input
-                  className="f"
-                  style={{ width: 120 }}
-                  name="amount"
-                  inputMode="numeric"
-                  placeholder="Amount already funded"
-                  aria-label={`Record wallet balance change for ${provider.name}`}
-                />
-                <button className="btn sm ghost" type="submit">
-                  Record top-up
-                </button>
-              </form>
-              <form action={toggleProviderOutage}>
-                <input type="hidden" name="providerId" value={provider.id} />
-                <button className="btn sm ghost" type="submit">
-                  {provider.isDown ? 'Mark available' : 'Mark unavailable'}
-                </button>
-              </form>
-            </div>
+        {providers.length === 0 ? (
+          <EmptyRow columns={7} children="No providers configured yet." />
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: 13,
+                minWidth: 980,
+              }}
+            >
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '2px solid #e3eae6' }}>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Provider</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Networks</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Status</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Wallet</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Health check</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Config</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {providers.map((provider) => {
+                  const badge = healthBadge(
+                    provider.latestStatus,
+                    provider.isDown,
+                    provider.isActive
+                  )
+                  const configOk = provider.configIssues.length === 0
+                  return (
+                    <tr
+                      key={provider.id}
+                      style={{
+                        borderBottom: '1px solid #e9efeb',
+                        verticalAlign: 'top',
+                      }}
+                    >
+                      <td style={{ padding: '10px 8px', fontWeight: 700 }}>
+                        {provider.name}
+                        <p className="mut" style={{ fontSize: 11, marginTop: 2 }}>
+                          {provider.baseUrl ?? 'No base URL'}
+                        </p>
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        {provider.supportedNetworks.length
+                          ? provider.supportedNetworks.join(', ')
+                          : 'All networks'}
+                        <br />
+                        <span className="mut" style={{ fontSize: 11 }}>
+                          {provider.supportedServices.length
+                            ? provider.supportedServices.join(', ')
+                            : 'All services'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <span
+                          className={`pill ${badgeVariant(badge.variant)}`}
+                          style={{ fontSize: 11 }}
+                        >
+                          {badge.label}
+                        </span>
+                        {provider.consecutiveFailures > 0 && (
+                          <span className="mut" style={{ fontSize: 10, marginLeft: 6 }}>
+                            {provider.consecutiveFailures} consecutive failure(s)
+                          </span>
+                                                    )}
+                        {provider.latestError && (
+                          <p className="mut bad" style={{ fontSize: 11, marginTop: 4 }}>
+                            {provider.latestError}
+                          </p>
+                                                    )}
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <p className={`k ${provider.walletBalance < provider.walletLowThreshold ? 'bad' : 'ok'}`} style={{ margin: 0 }}>
+                          {naira(provider.walletBalance)}
+                        </p>
+                        <p className="mut" style={{ fontSize: 11, margin: 0 }}>
+                          {provider.walletBalance < provider.walletLowThreshold
+                            ? `Below ₦${provider.walletLowThreshold.toLocaleString('en-NG')}`
+                            : `Threshold ₦${provider.walletLowThreshold.toLocaleString('en-NG')}`}
+                        </p>
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <p className="mut" style={{ fontSize: 11, margin: 0 }}>
+                          {provider.lastHealthCheckAt
+                            ? new Date(provider.lastHealthCheckAt).toLocaleString('en-NG', {
+                                day: 'numeric',
+                                month: 'short',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : 'Never'}
+                        </p>
+                        {provider.latestResponseMs !== null && (
+                          <p className="mut" style={{ fontSize: 11, margin: '2px 0 0' }}>
+                            {provider.latestResponseMs} ms
+                          </p>
+                        )}
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        {configOk ? (
+                          <span className="pill p-s" style={{ fontSize: 10 }}>OK</span>
+                        ) : (
+                          <span className="pill p-f" style={{ fontSize: 10 }}>
+                            Issue
+                          </span>
+                        )}
+                        {provider.credentialIssue ? (
+                          <p className="mut bad" style={{ fontSize: 10, marginTop: 4 }}>
+                            {provider.credentialIssue}
+                          </p>
+                        ) : provider.configIssues.length > 0 ? (
+                          <p className="mut bad" style={{ fontSize: 10, marginTop: 4 }}>
+                            {provider.configIssues[0].message}
+                          </p>
+                        ) : null}
+                        {!provider.credentialConfigured && provider.apiKeyEnv ? (
+                          <p className="mut" style={{ fontSize: 11, marginTop: 4 }}>
+                            Set {provider.apiKeyEnv}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <div className="row" style={{ flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
+                          <form action={toggleProviderActive} className="row">
+                            <input type="hidden" name="providerId" value={provider.id} />
+                            <button
+                              className={`sw ${provider.isActive ? 'on' : ''}`}
+                              aria-label={`Switch ${provider.name} on or off`}
+                              type="submit"
+                              title={provider.isActive ? 'Switch off' : 'Switch on'}
+                            />
+                          </form>
+                          <form action={testProviderConnection} className="row" style={{ width: '100%' }}>
+                            <input type="hidden" name="providerId" value={provider.id} />
+                            <button className="btn sm ghost" type="submit">Test connection</button>
+                          </form>
+                          <form action={recordProviderBalance} className="row" style={{ width: '100%' }}>
+                            <input type="hidden" name="providerId" value={provider.id} />
+                            <input
+                              className="f"
+                              style={{ width: 110 }}
+                              name="amount"
+                              inputMode="numeric"
+                              placeholder="Wallet top-up"
+                            />
+                            <button className="btn sm ghost" type="submit">Record balance</button>
+                          </form>
+                          <form action={toggleProviderOutage} className="row" style={{ width: '100%' }}>
+                            <input type="hidden" name="providerId" value={provider.id} />
+                            <button className="btn sm ghost" type="submit">
+                              {provider.isDown ? 'Mark available' : 'Mark unavailable'}
+                            </button>
+                          </form>
+                          <details style={{ width: '100%', marginTop: 4 }}>
+                            <summary style={{ cursor: 'pointer', fontSize: 11, color: '#0a7a4c', fontWeight: 700 }}>
+                              Edit provider
+                            </summary>
+                            <form action={editProvider} className="fgrid" style={{ marginTop: 8, gap: 8, fontSize: 12 }}>
+                              <input type="hidden" name="providerId" value={provider.id} />
+                              <input className="f" name="name" defaultValue={provider.name} required />
+                              <input className="f" name="baseUrl" defaultValue={provider.baseUrl ?? ''} placeholder="https://provider.example.com" />
+                              <input className="f" name="apiKeyEnv" defaultValue={provider.apiKeyEnv ?? ''} required />
+                              <input className="f" name="resolvePath" defaultValue={provider.resolvePath} />
+                              <input className="f" name="purchasePath" defaultValue={provider.purchasePath} />
+                              <input className="f" name="verifyPath" defaultValue={provider.verifyPath} />
+                              <input className="f" name="timeoutMs" inputMode="numeric" defaultValue={String(provider.timeoutMs)} />
+                              <input className="f" name="walletLowThreshold" inputMode="numeric" defaultValue={String(provider.walletLowThreshold)} />
+                              <input className="f" name="maxSingleTransaction" inputMode="numeric" defaultValue={provider.maxSingleTransaction ?? ''} placeholder="Max single tx" />
+                              <input className="f" name="defaultRoutingPriority" inputMode="numeric" defaultValue={String(provider.defaultRoutingPriority)} placeholder="Priority" />
+                              <input className="f" name="supportedNetworks" defaultValue={provider.supportedNetworks.join(', ')} placeholder="MTN, Airtel" />
+                              <input className="f" name="supportedServices" defaultValue={provider.supportedServices.join(', ')} placeholder="data, airtime" />
+                              <button className="btn" type="submit">Save changes</button>
+                            </form>
+                          </details>
+                          {provider.weekTransactions === 0 ? null : (
+                            <form action={deleteProvider} className="row" style={{ width: '100%', marginTop: 4 }}>
+                              <input type="hidden" name="providerId" value={provider.id} />
+                              <button className="btn sm dng" type="submit" onClick={(e) => {
+                                if (!confirm(`Remove ${provider.name}? This cannot be undone if it has no transactions.`)) e.preventDefault()
+                              }}>Remove provider</button>
+                            </form>
+                          )}
+                          {provider.weekTransactions > 0 && (
+                            <p className="mut bad" style={{ fontSize: 10, marginTop: 4 }}>
+                              Has transactions — switch off instead of removing.
+                            </p>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
-        ))}
+        )}
+      </div>
+
+      {/* ── Pricing intelligence ──────────────────────────────── */}
+      <div className="card" style={{ marginTop: 18 }}>
+        <h2 style={{ fontSize: 17, fontWeight: 800, marginBottom: 10 }}>
+          Pricing intelligence
+        </h2>
+        <p className="mut" style={{ marginBottom: 10 }}>
+          Compare what each supplier charges for identical bundles. Prices
+          come from live provider integrations (price sync), not hardcoded
+          data.
+        </p>
+
+        <div className="row wrap" style={{ marginBottom: 10, gap: 8 }}>
+          {plans.map((plan) => (
+            <Link
+              key={plan.id}
+              href={`/admin/providers?plan=${plan.id}`}
+              className={
+                'chip ' + (plan.id === selectedPlanId ? 'on' : '')
+              }
+            >
+              {plan.network.name} {plan.gb}
+            </Link>
+          ))}
+        </div>
+
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 900, marginTop: 10 }}>
+          <thead>
+            <tr style={{ textAlign: 'left', borderBottom: '2px solid #e3eae6' }}>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Bundle</th>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Supplier</th>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Cost</th>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Sell price</th>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Margin</th>
+              <th style={{ padding: '8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Routing pick</th>
+            </tr>
+          </thead>
+          <tbody>
+            {plans.slice(0, 12).map((plan) => {
+              interface PriceOffer {
+                provider: ProviderRow
+                cost: number
+              }
+              const planOffers = providers
+                .map((provider) => {
+                  const cost = provider.costs.find((c) => c.planId === plan.id)
+                  return { provider, cost: cost?.cost ?? null }
+                })
+                .filter((offer): offer is PriceOffer => offer.cost !== null)
+                .sort((a, b) => (a.cost < b.cost ? -1 : 1))
+              const cheapest = planOffers[0]
+              return (
+                <tr key={plan.id} style={{ borderBottom: '1px solid #e9efeb' }}>
+                  <td style={{ padding: '8px', fontWeight: 700 }}>
+                    {plan.network.name} {plan.gb} · {plan.type}
+                  </td>
+                  <td style={{ padding: '8px' }}>
+                    {planOffers.map((offer) => (
+                      <div key={offer.provider.id} style={{ marginBottom: 4 }}>
+                        <p style={{ margin: 0, fontWeight: 700 }}>
+                          {offer.provider.name}
+                        </p>
+                        <p
+                          className={`k ${
+                            offer.cost === cheapest?.cost ? 'ok' : ''
+                          }`}
+                          style={{ margin: '2px 0 0', fontSize: 12 }}
+                        >
+                          {naira(offer.cost!)}
+                        </p>
+                        {offer.cost === cheapest?.cost && (
+                          <span className="pill p-s" style={{ fontSize: 9 }}>
+                            Cheapest
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </td>
+                  <td style={{ padding: '8px' }}>
+                    {planOffers.length === 0 ? (
+                      <p style={{ margin: 0, color: '#5f6f66' }}>
+                        No price recorded
+                      </p>
+                    ) : (
+                      <>
+                        <p style={{ margin: 0, fontWeight: 700 }}>
+                          {naira(cheapest!.cost!)} cheapest
+                        </p>
+                        <p className="mut" style={{ margin: '2px 0 0', fontSize: 11 }}>
+                          by {cheapest!.provider.name}
+                        </p>
+                      </>
+                    )}
+                  </td>
+                  <td style={{ padding: '8px' }}>
+                    <p style={{ margin: 0 }}>{naira(plan.price)}</p>
+                  </td>
+                  <td style={{ padding: '8px' }}>
+                    {planOffers.length === 0 ? (
+                      <p style={{ margin: 0, color: '#5f6f66' }}>
+                        —
+                      </p>
+                    ) : cheapest ? (
+                      <p
+                        className={`k ${
+                          plan.price - cheapest.cost < 30 ? 'bad' : 'ok'
+                        }`}
+                        style={{ margin: 0 }}
+                      >
+                        {naira(plan.price - cheapest.cost)}
+                      </p>
+                    ) : null}
+                  </td>
+                  <td style={{ padding: '8px' }}>
+                    {planOffers.length === 0 ? (
+                      <p style={{ margin: 0, color: '#5f6f66' }}>
+                        Unroutable
+                      </p>
+                    ) : cheapest ? (
+                      <p style={{ margin: 0 }}>{cheapest.provider.name}</p>
+                    ) : null}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+
+        {plans.length > 12 && (
+          <p className="mut" style={{ marginTop: 8 }}>
+            Showing the first 12 bundles. Use the bundle chips above to
+            inspect a specific bundle.
+          </p>
+        )}
+      </div>
+
+      {/* ── Routing settings ──────────────────────────────────── */}
+      <div className="card" style={{ marginTop: 18 }}>
+        <h2 style={{ fontSize: 17, fontWeight: 800, marginBottom: 6 }}>
+          Intelligent routing
+        </h2>
+        <p className="mut" style={{ marginBottom: 10 }}>
+          Orders are routed to the provider with the best smart score — cost,
+          reliability, fault rate and availability — while skipping
+          providers that are switched off, down, short of balance, or
+          incompatible with the bundle's network. Routing priorities tilt
+          the score toward a preferred supplier.
+        </p>
+
+        <form action={saveRoutingSettings} style={{ marginTop: 12 }}>
+          <p className="lb">Routing mode</p>
+          <div className="row" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
+            {(['smart', 'cheap'] as const).map((mode) => (
+              <label key={mode} className="row">
+                <input
+                  type="radio"
+                  name="mode"
+                  value={mode}
+                  defaultChecked={settings['routing.mode'] === mode}
+                />
+                <span style={{ fontWeight: 700, fontSize: 13, marginLeft: 6 }}>
+                  {mode === 'smart' ? 'Smart score' : 'Cheapest only'}
+                </span>
+              </label>
+            ))}
+          </div>
+
+          <div className="fgrid" style={{ margin: '10px 0 10px' }}>
+            {[
+              { name: 'weightPrice', key: 'price', label: 'Price', hint: 'Lower cost scores higher' },
+              { name: 'weightReliability', key: 'reliability', label: 'Reliability', hint: 'Delivery success, last 7 days' },
+              { name: 'weightFault', key: 'fault', label: 'Fault rate', hint: 'Errors and timeouts, last 24 hours' },
+              { name: 'weightAvailability', key: 'availability', label: 'Availability', hint: 'Uptime from health checks' },
+            ].map((field) => (
+              <div key={field.name}>
+                <div className="row sp">
+                  <label className="lb" htmlFor={field.name}>{field.label}</label>
+                  <b>{weights[field.key as keyof typeof weights]}</b>
+                </div>
+                <input
+                  id={field.name}
+                  type="range"
+                  min="0"
+                  max="100"
+                  name={field.name}
+                  defaultValue={weights[field.key as keyof typeof weights]}
+                />
+                <p className="mut" style={{ fontSize: 12 }}>{field.hint}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="row">
+            <button className="btn" type="submit">Save routing rules</button>
+          </div>
+        </form>
       </div>
     </>
   )
+}
+
+function badgeVariant(variant: string) {
+  switch (variant) {
+    case 'healthy': return 'p-s'
+    case 'degraded': return 'p-p'
+    case 'unavailable': return 'p-f'
+    case 'off': return 'p-n'
+    default: return 'p-n'
+  }
 }

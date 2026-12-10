@@ -75,6 +75,22 @@ export async function selectProviderForPlan(input: {
       reliability: stats?.reliability ?? 100,
       faultRate: stats?.faultRate ?? 0,
       availability: provider.uptimePercent,
+      supportedNetworks: Array.isArray(provider.supportedNetworks)
+        ? provider.supportedNetworks.filter(
+            (value): value is string => typeof value === 'string'
+          )
+        : [],
+      supportedServices: Array.isArray(provider.supportedServices)
+        ? provider.supportedServices.filter(
+            (value): value is string => typeof value === 'string'
+          )
+        : [],
+      maxSingleTransaction: typeof provider.maxSingleTransaction === 'number'
+        ? provider.maxSingleTransaction
+        : null,
+      defaultRoutingPriority: typeof provider.defaultRoutingPriority === 'number'
+        ? provider.defaultRoutingPriority
+        : 0,
     }
   })
 
@@ -87,7 +103,11 @@ export async function selectProviderForPlan(input: {
   const mode: RoutingMode =
     settings['routing.mode'] === 'cheap' ? 'cheap' : 'smart'
 
-  const ranked = rankProviders(candidates, weights, mode)
+  const ranked = rankProviders(candidates, weights, mode, {
+    networkName: plan.network.name,
+    serviceType: 'data',
+    sellPrice: input.sellPrice,
+  })
   const top = ranked[0] ?? null
 
   return {

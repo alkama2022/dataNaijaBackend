@@ -478,6 +478,24 @@ export async function getProviderRanking(
   const health = await getProviderHealth()
   const healthById = new Map(health.map((row) => [row.id, row]))
 
+  const supportedNetworks = (provider: {
+    supportedNetworks?: unknown
+  }): string[] =>
+    Array.isArray(provider.supportedNetworks)
+      ? provider.supportedNetworks.filter(
+          (value): value is string => typeof value === 'string'
+        )
+      : []
+
+  const supportedServices = (provider: {
+    supportedServices?: unknown
+  }): string[] =>
+    Array.isArray(provider.supportedServices)
+      ? provider.supportedServices.filter(
+          (value): value is string => typeof value === 'string'
+        )
+      : []
+
   const candidates: ProviderCandidate[] = providers.map((provider) => {
     const stats = healthById.get(provider.id)
     return {
@@ -490,6 +508,14 @@ export async function getProviderRanking(
       reliability: stats?.reliability ?? 100,
       faultRate: stats?.faultRate ?? 0,
       availability: provider.uptimePercent,
+      supportedNetworks: supportedNetworks(provider),
+      supportedServices: supportedServices(provider),
+      maxSingleTransaction: typeof provider.maxSingleTransaction === 'number'
+        ? provider.maxSingleTransaction
+        : null,
+      defaultRoutingPriority: typeof provider.defaultRoutingPriority === 'number'
+        ? provider.defaultRoutingPriority
+        : 0,
     }
   })
 
@@ -504,7 +530,11 @@ export async function getProviderRanking(
 
   return {
     planName: `${plan.network.name} ${plan.gb}`,
-    ranked: rankProviders(candidates, weights, mode),
+    ranked: rankProviders(candidates, weights, mode, {
+      networkName: plan.network.name,
+      serviceType: 'data',
+      sellPrice: plan.price,
+    }),
   }
 }
 

@@ -45,6 +45,10 @@ function candidate(overrides: Partial<ProviderCandidate> = {}): ProviderCandidat
     reliability: 98,
     faultRate: 1,
     availability: 99,
+    supportedNetworks: [],
+    supportedServices: [],
+    maxSingleTransaction: null,
+    defaultRoutingPriority: 0,
     ...overrides,
   }
 }

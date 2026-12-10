@@ -223,16 +223,33 @@ async function selectLiveProviderPrice(
   const byProvider = new Map(eligible.map((record) => [record.providerId, record]))
   const candidates: ProviderCandidate[] = eligible.map((record) => {
     const health = healthById.get(record.providerId)
+    const provider = record.provider
     return {
       providerId: record.providerId,
-      name: record.provider.name,
+      name: provider.name,
       cost: safeSum([record.cost, record.fee]),
-      isActive: record.provider.isActive,
-      isDown: record.provider.isDown,
+      isActive: provider.isActive,
+      isDown: provider.isDown,
       walletBalance: null,
       reliability: health?.reliability ?? 100,
       faultRate: health?.faultRate ?? 0,
-      availability: health?.availability ?? record.provider.uptimePercent,
+      availability: health?.availability ?? provider.uptimePercent,
+      supportedNetworks: Array.isArray(provider.supportedNetworks)
+        ? provider.supportedNetworks.filter(
+            (value): value is string => typeof value === 'string'
+          )
+        : [],
+      supportedServices: Array.isArray(provider.supportedServices)
+        ? provider.supportedServices.filter(
+            (value): value is string => typeof value === 'string'
+          )
+        : [],
+      maxSingleTransaction: typeof provider.maxSingleTransaction === 'number'
+        ? provider.maxSingleTransaction
+        : null,
+      defaultRoutingPriority: typeof provider.defaultRoutingPriority === 'number'
+        ? provider.defaultRoutingPriority
+        : 0,
     }
   })
   const ranked = rankProviders(candidates, weights, mode)
