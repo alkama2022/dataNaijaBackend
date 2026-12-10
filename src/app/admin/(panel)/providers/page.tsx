@@ -5,8 +5,8 @@ import {
   healthBadge,
 } from '@/lib/admin/health'
 import { getProviderCredentialStatus, validateProviderConfig } from '@/lib/admin/provider-config'
-import { getSettings, settingNumber, getProviderHealth } from '@/lib/admin/settings'
-import { naira } from '@/lib/admin/analytics'
+import { getSettings, settingNumber } from '@/lib/admin/settings'
+import { getProviderHealth, naira } from '@/lib/admin/analytics'
 import { Flash, Note, PageHeader, EmptyRow } from '../../_components/page-parts'
 import {
   addProvider,
@@ -50,6 +50,11 @@ interface ProviderRow {
   configIssues: Array<{ field: string; message: string }>
   weekTransactions: number
   costs: Array<{ planId: string; cost: number }>
+  /** Transaction-based delivery metrics. */
+  reliability: number
+  faultRate: number
+  dayOrders: number
+  avgResponseMs: number
 }
 
 /**
@@ -61,8 +66,9 @@ export default async function AdminProvidersPage({
 }: {
   searchParams: { msg?: string; error?: string; plan?: string }
 }) {
-  const [providersRaw, plans, settings, snapshots] = await Promise.all([
-    prisma.provider.findMany({
+  const [providersRaw, plans, settings, snapshots, healthRows] =
+    await Promise.all([
+      prisma.provider.findMany({
       orderBy: { name: 'asc' },
       include: {
         _count: {
@@ -88,11 +94,13 @@ export default async function AdminProvidersPage({
     }),
     getSettings(),
     getProviderHealthSnapshots(),
+    getProviderHealth(),
   ])
 
   const snapshotById = new Map(
     snapshots.map((snapshot) => [snapshot.id, snapshot])
   )
+  const healthById = new Map(healthRows.map((row) => [row.id, row]))
 
   const providers: ProviderRow[] = providersRaw.map((provider) => {
     const credential = getProviderCredentialStatus({
@@ -109,6 +117,7 @@ export default async function AdminProvidersPage({
       timeoutMs: provider.timeoutMs,
     })
     const snapshot = snapshotById.get(provider.id)
+    const healthRow = healthById.get(provider.id)
     const supportedNetworks: string[] = Array.isArray(
       provider.supportedNetworks
     )
@@ -143,6 +152,10 @@ export default async function AdminProvidersPage({
       lastHealthCheckAt: provider.lastHealthCheckAt,
       uptimePercent: provider.uptimePercent,
       defaultRoutingPriority: provider.defaultRoutingPriority,
+      reliability: healthRow?.reliability ?? 100,
+      faultRate: healthRow?.faultRate ?? 0,
+      dayOrders: healthRow?.dayOrders ?? 0,
+      avgResponseMs: healthRow?.avgResponseMs ?? 0,
       supportedNetworks,
       supportedServices,
       lastFailureAt: provider.lastFailureAt,
@@ -313,7 +326,7 @@ export default async function AdminProvidersPage({
         </h2>
 
         {providers.length === 0 ? (
-          <EmptyRow columns={7}>No providers configured yet.</EmptyRow>
+          <EmptyRow columns={8}>No providers configured yet.</EmptyRow>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table
@@ -328,9 +341,10 @@ export default async function AdminProvidersPage({
                 <tr style={{ textAlign: 'left', borderBottom: '2px solid #e3eae6' }}>
                   <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Provider</th>
                   <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Networks</th>
-                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Status</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Status &amp; uptime</th>
                   <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Wallet</th>
-                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Health check</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Delivery</th>
+                  <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Last check &amp; response</th>
                   <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Config</th>
                   <th style={{ padding: '10px 8px', color: '#5f6f66', fontSize: 11, fontWeight: 800, textTransform: 'uppercase' }}>Actions</th>
                 </tr>
@@ -385,6 +399,9 @@ export default async function AdminProvidersPage({
                             {provider.latestError}
                           </p>
                                                     )}
+                        <p className="mut" style={{ fontSize: 10, marginTop: 4 }}>
+                          Uptime {provider.uptimePercent.toFixed(0)}%
+                        </p>
                       </td>
                       <td style={{ padding: '10px 8px' }}>
                         <p className={`k ${provider.walletBalance < provider.walletLowThreshold ? 'bad' : 'ok'}`} style={{ margin: 0 }}>
@@ -394,6 +411,15 @@ export default async function AdminProvidersPage({
                           {provider.walletBalance < provider.walletLowThreshold
                             ? `Below ₦${provider.walletLowThreshold.toLocaleString('en-NG')}`
                             : `Threshold ₦${provider.walletLowThreshold.toLocaleString('en-NG')}`}
+                        </p>
+                      </td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <p style={{ margin: 0, fontWeight: 700 }}>
+                          {provider.reliability.toFixed(0)}% success
+                        </p>
+                        <p className="mut" style={{ fontSize: 11, margin: '2px 0 0' }}>
+                          {provider.faultRate.toFixed(0)}% fault rate ·{' '}
+                          {provider.dayOrders} orders today
                         </p>
                       </td>
                       <td style={{ padding: '10px 8px' }}>
@@ -409,7 +435,12 @@ export default async function AdminProvidersPage({
                         </p>
                         {provider.latestResponseMs !== null && (
                           <p className="mut" style={{ fontSize: 11, margin: '2px 0 0' }}>
-                            {provider.latestResponseMs} ms
+                            {provider.latestResponseMs} ms last check
+                          </p>
+                        )}
+                        {provider.avgResponseMs > 0 && (
+                          <p className="mut" style={{ fontSize: 11, margin: '2px 0 0' }}>
+                            {Math.round(provider.avgResponseMs)} ms avg
                           </p>
                         )}
                       </td>
