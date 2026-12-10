@@ -1,6 +1,4 @@
-import { PAYMENT_GATEWAYS } from '@/lib/admin/payment-gateways'
 import { Flash, Note, PageHeader } from '../../_components/page-parts'
-import { GatewayTable } from '../../_components/gateway-table'
 import { prisma } from '@/lib/prisma'
 import {
   approveManualFunding,
@@ -8,6 +6,7 @@ import {
   savePaymentMethod,
   togglePaymentMethod,
 } from '../../actions'
+import { decryptPaymentField } from '@/lib/payment-encryption'
 
 /**
  * The Payment methods tab: what each gateway charges, so the admin picks
@@ -41,8 +40,6 @@ export default async function AdminPaymentsPage({
         unconfirmed rates are excluded from the cheapest-rate indicator.
       </Note>
 
-      <GatewayTable gateways={PAYMENT_GATEWAYS} />
-
       <div className="card" style={{ marginTop: 18 }}>
         <h2 style={{ fontSize: 17, fontWeight: 800 }}>Payment method settings</h2>
         <form action={savePaymentMethod} className="fgrid" style={{ marginTop: 12 }}>
@@ -65,20 +62,35 @@ export default async function AdminPaymentsPage({
 
       <div className="card" style={{ marginTop: 18 }}>
         <h2 style={{ fontSize: 17, fontWeight: 800 }}>Configured methods</h2>
-        {methods.map((method) => (
-          <div className="row sp" key={method.id} style={{ borderTop: '1px solid #eee', padding: '10px 0' }}>
-            <span>
-              <b>{method.name}</b>
-              <br /><span className="mut">{method.type} · {method.gateway}</span>
-            </span>
-            <form action={togglePaymentMethod}>
-              <input type="hidden" name="methodId" value={method.id} />
-              <button className={method.isActive ? 'btn sm ghost' : 'btn sm'} type="submit">
-                {method.isActive ? 'Disable' : 'Enable'}
-              </button>
-            </form>
-          </div>
-        ))}
+        {methods.map((method) => {
+          const accountName = decryptPaymentField(method.accountName ?? '')
+          const accountNumber = decryptPaymentField(method.accountNumber ?? '')
+          const bankName = decryptPaymentField(method.bankName ?? '')
+          return (
+            <div className="row sp" key={method.id} style={{ borderTop: '1px solid #eee', padding: '10px 0' }}>
+              <span>
+                <b>{method.name}</b>
+                <br /><span className="mut">{method.type} · {method.gateway}</span>
+                {(method.accountName || method.accountNumber || method.bankName) && (
+                  <>
+                    <br />
+                    <span className="mut" style={{ fontSize: 11 }}>
+                      {bankName ? `${bankName} · ` : ''}
+                      {accountName ? `${accountName} · ` : ''}
+                      {accountNumber ? accountNumber : ''}
+                    </span>
+                  </>
+                )}
+              </span>
+              <form action={togglePaymentMethod}>
+                <input type="hidden" name="methodId" value={method.id} />
+                <button className={method.isActive ? 'btn sm ghost' : 'btn sm'} type="submit">
+                  {method.isActive ? 'Disable' : 'Enable'}
+                </button>
+              </form>
+            </div>
+          )
+        })}
       </div>
 
       <div className="card" style={{ marginTop: 18 }}>

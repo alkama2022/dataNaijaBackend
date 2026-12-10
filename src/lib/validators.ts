@@ -64,6 +64,21 @@ export const fundSchema = z.object({
   proofUrl: z.string().url().max(2048).optional(),
 })
 
+// ── Bank account validation ─────────────────────────────────────────
+
+/** Validate a Nigerian NUBAN account number (10 digits with check digit). */
+export function validateNuban(accountNumber: string): boolean {
+  if (!/^\d{10}$/.test(accountNumber)) return false
+  const digits = accountNumber.split('').map(Number)
+  const weights = [3, 7, 3, 7, 3, 7, 3, 7, 3]
+  let sum = 0
+  for (let i = 0; i < 9; i++) {
+    sum += digits[i] * weights[i]
+  }
+  const check = (10 - (sum % 10)) % 10
+  return check === digits[9]
+}
+
 // ── Transaction reports ─────────────────────────────────────────────
 
 /** Every issue category the support flow accepts today. */

@@ -8,6 +8,7 @@ import { consume } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
 import { writeAuditLog } from '@/lib/audit'
+import { decryptPaymentField } from '@/lib/payment-encryption'
 
 /**
  * Fund the wallet.
@@ -55,7 +56,49 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    if (method === 'Bank Transfer' || method === 'Manual Funding') {
+    // Look up a configured payment method matching the requested method, by
+    // key or name, so bank transfers use the admin-configured bank details.
+    const paymentMethod = await prisma.paymentMethod.findFirst({
+      where: {
+        OR: [{ key: method }, { name: method }],
+        isActive: true,
+      },
+    })
+
+    let resolvedGateway = 'Manual'
+    let resolvedMethod: string = method
+    let bankDetails:
+      | { bankName?: string | null; accountName?: string | null; accountNumber?: string | null }
+      | null = null
+
+    if (paymentMethod) {
+      resolvedGateway = paymentMethod.gateway
+      resolvedMethod = paymentMethod.name
+      if (
+        paymentMethod.type === 'BankTransfer' &&
+        (paymentMethod.accountName || paymentMethod.accountNumber || paymentMethod.bankName)
+      ) {
+        bankDetails = {
+          bankName: paymentMethod.bankName
+            ? decryptPaymentField(paymentMethod.bankName)
+            : null,
+          accountName: paymentMethod.accountName
+            ? decryptPaymentField(paymentMethod.accountName)
+            : null,
+          accountNumber: paymentMethod.accountNumber
+            ? decryptPaymentField(paymentMethod.accountNumber)
+            : null,
+        }
+      }
+    }
+
+    const isManualMethod =
+      method === 'Bank Transfer' ||
+      method === 'Manual Funding' ||
+      paymentMethod?.type === 'BankTransfer' ||
+      paymentMethod?.type === 'Manual'
+
+    if (isManualMethod) {
       const ref = generateReference()
       const intent = await prisma.walletPayment.create({
         data: {
@@ -64,8 +107,8 @@ export const POST = withLogging(async function POST(request: NextRequest) {
           amount,
           currency: 'NGN',
           status: 'Pending',
-          gateway: 'Manual',
-          method,
+          gateway: resolvedGateway,
+          method: resolvedMethod,
           proofUrl: proofUrl ?? null,
         },
       })
@@ -76,7 +119,19 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         transactionRef: intent.reference,
         eventType: 'wallet.manual_funding.requested',
         outcome: 'success',
-        metadata: { amount, method, proofSubmitted: Boolean(proofUrl) },
+        metadata: {
+          amount,
+          method: resolvedMethod,
+          gateway: resolvedGateway,
+          bankDetails: bankDetails
+            ? {
+                bankName: Boolean(bankDetails.bankName),
+                accountName: Boolean(bankDetails.accountName),
+                accountNumber: Boolean(bankDetails.accountNumber),
+              }
+            : null,
+          proofSubmitted: Boolean(proofUrl),
+        },
       })
       return NextResponse.json({
         success: false,
@@ -84,6 +139,13 @@ export const POST = withLogging(async function POST(request: NextRequest) {
         reference: intent.reference,
         amount,
         status: 'Pending',
+        ...(bankDetails
+          ? {
+              bankName: bankDetails.bankName,
+              accountName: bankDetails.accountName,
+              accountNumber: bankDetails.accountNumber,
+            }
+          : {}),
       }, { status: 202 })
     }
 

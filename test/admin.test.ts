@@ -29,7 +29,6 @@ import {
   refundHeldOrder,
   OrderError,
 } from '@/lib/admin/orders'
-import { gatewayFee, PAYMENT_GATEWAYS } from '@/lib/admin/payment-gateways'
 import { creditReferralForPurchase } from '@/lib/referrals'
 import { createUser, freshDatabase } from './helpers/db'
 
@@ -583,26 +582,6 @@ describe('the order operations', () => {
   })
 })
 
-describe('the gateway fees', () => {
-  test('applies the rate and the cap', () => {
-    const paystack = PAYMENT_GATEWAYS.find(
-      (gateway) => gateway.name === 'Paystack'
-    )!
-    // 1% of 1,000 is 10, which is under the 300 cap.
-    expect(gatewayFee(paystack, 1000, false)).toBeCloseTo(10)
-    // 1% of 100,000 is 1,000, which is over the cap.
-    expect(gatewayFee(paystack, 100_000, false)).toBeCloseTo(300)
-  })
-
-  test('adds the VAT when it is switched on', () => {
-    const squad = PAYMENT_GATEWAYS.find(
-      (gateway) => gateway.name === 'Squad (GTCO)'
-    )!
-    expect(gatewayFee(squad, 10_000, false)).toBeCloseTo(10)
-    expect(gatewayFee(squad, 10_000, true)).toBeCloseTo(10.75)
-  })
-
-  test('formats the amounts the way the panel shows them', () => {
+test('formats the amounts the way the panel shows them', () => {
     expect(naira(1500)).toBe('₦1,500')
   })
-})

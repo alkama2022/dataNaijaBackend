@@ -20,6 +20,8 @@ import {
 import { writeAuditLog } from '@/lib/audit'
 import { logger } from '@/lib/logger'
 import { syncProviderPrices } from '@/lib/provider-pricing-sync'
+import { encryptPaymentField } from '@/lib/payment-encryption'
+import { validateNuban } from '@/lib/validators'
 
 /**
  * The admin panel's writes.
@@ -860,6 +862,32 @@ export async function savePaymentMethod(formData: FormData) {
   if (!Number.isSafeInteger(sortOrder) || sortOrder < 0) {
     fail('/admin/payments', 'Enter a valid sort order.')
   }
+
+  // Validate NUBAN for bank transfer methods that provide an account number.
+  if (type === 'BankTransfer' && accountNumber) {
+    if (!validateNuban(accountNumber)) {
+      fail('/admin/payments', 'Enter a valid Nigerian bank account number (NUBAN).')
+    }
+  }
+
+  // Encrypt sensitive bank details before persisting. Encryption is required
+  // when a PAYMENT_ENCRYPTION_KEY is configured; without it, bank details
+  // cannot be stored securely.
+  const encryptedAccountName = accountName ? encryptPaymentField(accountName) : null
+  const encryptedAccountNumber = accountNumber ? encryptPaymentField(accountNumber) : null
+  const encryptedBankName = bankName ? encryptPaymentField(bankName) : null
+
+  if (
+    (accountName && !encryptedAccountName) ||
+    (accountNumber && !encryptedAccountNumber) ||
+    (bankName && !encryptedBankName)
+  ) {
+    fail(
+      '/admin/payments',
+      'Payment encryption is not configured. Set PAYMENT_ENCRYPTION_KEY on the server (32 hex bytes, e.g. `openssl rand -hex 32`).'
+    )
+  }
+
   await prisma.paymentMethod.upsert({
     where: { key },
     create: {
@@ -868,9 +896,9 @@ export async function savePaymentMethod(formData: FormData) {
       type,
       gateway,
       instructions: instructions || null,
-      accountName: accountName || null,
-      accountNumber: accountNumber || null,
-      bankName: bankName || null,
+      accountName: encryptedAccountName,
+      accountNumber: encryptedAccountNumber,
+      bankName: encryptedBankName,
       sortOrder,
       isActive: true,
     },
@@ -879,9 +907,9 @@ export async function savePaymentMethod(formData: FormData) {
       type,
       gateway,
       instructions: instructions || null,
-      accountName: accountName || null,
-      accountNumber: accountNumber || null,
-      bankName: bankName || null,
+      accountName: encryptedAccountName,
+      accountNumber: encryptedAccountNumber,
+      bankName: encryptedBankName,
       sortOrder,
     },
   })
