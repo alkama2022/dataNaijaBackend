@@ -48,6 +48,16 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
+    // Enforce deposit limits based on KYC verification status.
+    // Unverified customers can fund up to 5,000 Naira only.
+    // Verified customers (BVN or NIN) have the full funding limit.
+    if (!user.kycVerified && amount > 5000) {
+      return NextResponse.json(
+        { error: 'Unverified accounts can fund up to ₦5,000 only. Complete KYC verification (BVN or NIN) to fund higher amounts.' },
+        { status: 400 }
+      )
+    }
+
     const rateLimit = await consume(`fund:${user.id}`, { limit: 3, windowMs: 60 * 60_000 })
     if (!rateLimit.allowed) {
       return NextResponse.json(
