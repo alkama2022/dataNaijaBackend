@@ -45,6 +45,11 @@ function candidate(overrides: Partial<ProviderCandidate> = {}): ProviderCandidat
     reliability: 98,
     faultRate: 1,
     availability: 99,
+    supportedNetworks: [],
+    supportedServices: [],
+    maxSingleTransaction: null,
+    defaultRoutingPriority: 0,
+    avgResponseMs: 0,
     ...overrides,
   }
 }
@@ -145,6 +150,61 @@ describe('provider routing', () => {
     const ranked = rankProviders([candidate({ cost: 215 })], WEIGHTS)
     expect(planMargin(300, ranked)).toBe(85)
     expect(planMargin(300, [])).toBeNull()
+  })
+
+  test('skips providers that do not serve the bundle network', () => {
+    const ranked = rankProviders(
+      [
+        candidate({ providerId: 'mtn', name: 'MTN-only', cost: 200, supportedNetworks: ['MTN'] }),
+        candidate({ providerId: 'all', name: 'All networks', cost: 210, supportedNetworks: [] }),
+      ],
+      WEIGHTS,
+      'smart',
+      { networkName: 'Airtel' }
+    )
+
+    expect(ranked.map((provider) => provider.name)).toEqual(['All networks'])
+  })
+
+  test('skips providers whose transaction limit is below the order', () => {
+    const ranked = rankProviders(
+      [
+        candidate({ providerId: 'small', name: 'Small', cost: 200, maxSingleTransaction: 150 }),
+        candidate({ providerId: 'large', name: 'Large', cost: 210, maxSingleTransaction: 500 }),
+      ],
+      WEIGHTS,
+      'smart',
+      { sellPrice: 300 }
+    )
+
+    expect(ranked.map((provider) => provider.name)).toEqual(['Large'])
+  })
+
+  test('routing priority breaks smart-score ties', () => {
+    const ranked = rankProviders(
+      [
+        candidate({ providerId: 'low', name: 'Low priority', cost: 200, defaultRoutingPriority: 0 }),
+        candidate({ providerId: 'high', name: 'High priority', cost: 200, defaultRoutingPriority: 10 }),
+      ],
+      WEIGHTS
+    )
+
+    expect(ranked.map((provider) => provider.name)).toEqual([
+      'High priority',
+      'Low priority',
+    ])
+  })
+
+  test('slow providers are deprioritised in smart mode', () => {
+    const ranked = rankProviders(
+      [
+        candidate({ providerId: 'fast', name: 'Fast', cost: 200, avgResponseMs: 300 }),
+        candidate({ providerId: 'slow', name: 'Slow', cost: 200, avgResponseMs: 9000 }),
+      ],
+      WEIGHTS
+    )
+
+    expect(ranked.map((provider) => provider.name)).toEqual(['Fast', 'Slow'])
   })
 })
 

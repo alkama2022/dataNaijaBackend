@@ -241,7 +241,7 @@ model Provider {
   name                       String    @unique
   adapterKey                 String?
   baseUrl                    String?
-  apiKeyEnv                  String?
+  apiKeyEnv                  String?   // Environment variable name that holds the API key/secret. Never the value itself.
   resolvePath                String    @default("/resolve-bundle")
   purchasePath               String    @default("/purchase")
   verifyPath                 String    @default("/verify-delivery")
@@ -250,15 +250,29 @@ model Provider {
   isDown                     Boolean   @default(false) // an outage — orders skip it
   // The provider's own wallet, in Naira. Orders are skipped when it is low.
   walletBalance              Int       @default(0)
+  // Admin alert threshold for the provider wallet, in Naira.
+  walletLowThreshold         Int       @default(10000)
+  // Largest single transaction (Naira) this provider can accept.
+  maxSingleTransaction       Int?
   // Uptime reported by the health checks, 0-100.
   uptimePercent              Float     @default(99)
   lastFailureAt              DateTime?
+  lastHealthCheckAt          DateTime?
+  healthStatus               String?   // 'healthy' | 'degraded' | 'unavailable' | 'unknown'
+  // Networks this provider can serve, e.g. ["MTN","Airtel"]. Empty means all active networks.
+  supportedNetworks          Json?
+  // Services this provider can serve, e.g. ["data","airtime"]. Empty means all known services.
+  supportedServices          Json?
+  // When the API credential was last rotated (env var name unchanged, value changed).
+  credentialLastRotatedAt    DateTime?
   maxPriceAgeMinutes         Int       @default(15)
   pricingSyncIntervalMinutes Int       @default(5)
   priceSyncCursor            Int       @default(0)
   pricingSyncStatus          String    @default("Unavailable")
   pricingSyncedAt            DateTime?
   lastPricingError           String?
+  // Default routing priority. Higher = preferred when scores are tied.
+  defaultRoutingPriority     Int       @default(0)
   createdAt                  DateTime  @default(now())
   updatedAt                  DateTime  @updatedAt
 
@@ -267,6 +281,41 @@ model Provider {
   priceHistory ProviderPriceHistory[]
   priceQuotes  PriceQuote[]
   syncLogs     ProviderSyncLog[]
+  healthChecks ProviderHealthCheck[]
+  routingPriorities ProviderRoutingPriority[]
+}
+
+// One automated or manual provider health-check result.
+model ProviderHealthCheck {
+  id           String   @id @default(uuid())
+  providerId   String
+  provider     Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  // 'healthy' | 'degraded' | 'unavailable'
+  status       String
+  responseMs   Int?
+  error        String?
+  checkedAt    DateTime @default(now())
+
+  @@index([providerId, checkedAt])
+  @@index([status, checkedAt])
+}
+
+// Pins a provider to a network and/or plan so the router prefers it.
+model ProviderRoutingPriority {
+  id        String   @id @default(uuid())
+  providerId String
+  provider  Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  networkId String?
+  planId    String?
+  // Higher values win when multiple priorities apply.
+  priority  Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@unique([providerId, networkId, planId])
+  @@index([providerId])
+  @@index([networkId])
+  @@index([planId])
 }
 
 // What one provider charges for one plan. A plan with no cost row cannot
