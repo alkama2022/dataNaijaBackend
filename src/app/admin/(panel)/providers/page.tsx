@@ -66,9 +66,8 @@ export default async function AdminProvidersPage({
 }: {
   searchParams: { msg?: string; error?: string; plan?: string }
 }) {
-  const [providersRaw, plans, settings, snapshots, healthRows] =
-    await Promise.all([
-      prisma.provider.findMany({
+  const [providersRaw, plans, settings, snapshots] = await Promise.all([
+    prisma.provider.findMany({
       orderBy: { name: 'asc' },
       include: {
         _count: {
@@ -94,8 +93,9 @@ export default async function AdminProvidersPage({
     }),
     getSettings(),
     getProviderHealthSnapshots(),
-    getProviderHealth(),
   ])
+
+  const healthRows = await getProviderHealth()
 
   const snapshotById = new Map(
     snapshots.map((snapshot) => [snapshot.id, snapshot])
