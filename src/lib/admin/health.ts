@@ -113,13 +113,9 @@ async function probeProvider(
     }
     return { ok: true, responseMs, error: null }
   } catch (error) {
-    const responseMs = Date.now() - startedAt
     return {
       ok: false,
-      responseMs:
-        error instanceof Error && error.name === 'AbortError'
-          ? provider.timeoutMs || 15000
-          : null,
+      responseMs: Date.now() - startedAt,
       error:
         error instanceof Error && error.name === 'AbortError'
           ? 'Provider request timed out.'
