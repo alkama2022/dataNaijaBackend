@@ -256,7 +256,7 @@ export default async function AdminProvidersPage({
         <form action={syncProviderPricesAction} className="row" style={{ gap: 10, marginTop: 8 }}>
           <button className="btn sm" type="submit">Sync live prices now</button>
           <p className="mut" style={{ margin: 0 }}>
-            Calls each provider's resolve endpoint for every active bundle and
+            Calls each provider&apos;s resolve endpoint for every active bundle and
             records live costs. Used by intelligent routing and margin
             calculations.
           </p>
