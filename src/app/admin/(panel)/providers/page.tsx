@@ -18,6 +18,7 @@ import {
   testProviderConnection,
   runAllHealthChecksAction,
   saveRoutingSettings,
+  syncProviderPricesAction,
 } from '../../actions'
 
 interface ProviderRow {
@@ -250,6 +251,14 @@ export default async function AdminProvidersPage({
           <p className="mut" style={{ margin: 0 }}>
             Verifies connectivity for every configured provider. Providers
             that fail repeatedly are paused from routing until they recover.
+          </p>
+        </form>
+        <form action={syncProviderPricesAction} className="row" style={{ gap: 10, marginTop: 8 }}>
+          <button className="btn sm" type="submit">Sync live prices now</button>
+          <p className="mut" style={{ margin: 0 }}>
+            Calls each provider's resolve endpoint for every active bundle and
+            records live costs. Used by intelligent routing and margin
+            calculations.
           </p>
         </form>
       </div>
