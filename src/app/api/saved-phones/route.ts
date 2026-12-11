@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const { phone } = parsed.data
+  const phone = parsed.data
   const { label } = body
 
   // Check for duplicate phone number for this user

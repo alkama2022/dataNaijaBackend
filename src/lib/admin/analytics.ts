@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { getZonedParts, fromFloating, floatingDate } from '@/lib/time'
 import { presentSchedule } from '@/lib/auto_buy/presenter'
@@ -26,6 +27,8 @@ const BUSINESS_TIMEZONE = 'Africa/Lagos'
 export const REWARD_PER_TRANSACTION = 50 // Max reward per transaction in Naira
 export const REWARD_MONTHLY_CAP = 200 // Max reward per customer per month in Naira
 export const DEFAULT_ACTIVITY_REWARD = 10 // Default activity reward per successful purchase in Naira
+export const MARGIN_ALERT_THRESHOLD = 50
+export const VERY_THIN_MARGIN_THRESHOLD = 20
 
 /** The start of the Nigerian business day that contains [now]. */
 export function businessDayStart(now = new Date()): Date {
@@ -866,11 +869,11 @@ export async function getBIDashboardData(
   }
 
   // Build where clauses
-  const txWhere: any = { typeKey: 'd' }
-  if (since) txWhere.date = { gte: since }
-  if (until) {
-    txWhere.date = txWhere.date || {}
-    txWhere.date.lte = until
+  const txWhere: Prisma.TransactionWhereInput = {
+    typeKey: 'd',
+    ...(since || until
+      ? { date: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } }
+      : {}),
   }
 
   // Fetch all transactions in the period
@@ -889,20 +892,20 @@ export async function getBIDashboardData(
   const successful = transactions.filter(
     (t) => t.status === 'Successful'
   )
-  const failed = transactions.filter(
-    (t) => t.status === 'Failed'
-  )
-  const pending = transactions.filter(
-    (t) => t.status === 'Pending' || t.status === 'Processing'
-  )
-
   const totalRevenue = successful.reduce(
     (sum, t) => sum + Math.abs(t.amount),
     0
   )
-  const totalExpenses = transactions
-    .filter((t) => t.pricingSnapshot?.providerCost !== null)
-    .reduce((sum, t) => sum + t.pricingSnapshot.providerCost.cost, 0)
+  const totalExpenses = successful.reduce((sum, transaction) => {
+    const snapshot = transaction.pricingSnapshot
+    if (!snapshot) return sum
+    return (
+      sum +
+      (snapshot.actualProviderCost ?? snapshot.providerCost) +
+      (snapshot.actualTransactionFees ??
+        snapshot.providerFee + snapshot.transactionFee)
+    )
+  }, 0)
 
   const totalProfit = totalRevenue - totalExpenses
   const grossMarginPercent =
@@ -1059,15 +1062,26 @@ export async function getBIDashboardData(
     (sum, t) => sum + Math.abs(t.amount),
     0
   )
-  const prevTransactionCount = prevTransactions.length
   const prevSuccessfulCount = prevSuccessful.length
+  const previousExpenses = prevSuccessful.reduce((sum, transaction) => {
+    const snapshot = transaction.pricingSnapshot
+    if (!snapshot) return sum
+    return (
+      sum +
+      (snapshot.actualProviderCost ?? snapshot.providerCost) +
+      (snapshot.actualTransactionFees ??
+        snapshot.providerFee + snapshot.transactionFee)
+    )
+  }, 0)
 
   const revenueGrowthPercent =
     prevRevenue > 0
       ? ((totalRevenue - prevRevenue) / prevRevenue) * 100
       : null
   const profitGrowthPercent =
-    prevRevenue > 0 ? ((totalProfit - (prevRevenue - totalExpenses)) / prevRevenue) * 100 : null
+    prevRevenue > 0
+      ? ((totalProfit - (prevRevenue - previousExpenses)) / prevRevenue) * 100
+      : null
   const customerGrowthPercent =
     prevSuccessfulCount > 0
       ? ((activeCustomers - prevSuccessfulCount) / prevSuccessfulCount) * 100

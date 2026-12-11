@@ -18,12 +18,12 @@ export async function GET(request: NextRequest) {
   const threshold = parseInt(thresholdStr, 10)
 
   const margins = await getPlanMargins()
-
-  let alerts: any[] = []
-  if (threshold > 0) {
-    // Use the getMarginAlerts function with custom threshold
-    // We need to filter manually since getMarginAlerts uses the constant
-    const filtered = margins
+  const selectedMargins = planId
+    ? margins.filter((margin) => margin.planId === planId)
+    : margins
+  const alerts =
+    threshold > 0
+      ? selectedMargins
       .filter((p) => p.margin !== null && p.margin < threshold)
       .map((p) => ({
         planId: p.planId,
@@ -39,11 +39,7 @@ export async function GET(request: NextRequest) {
           ? `Critical margin of ₦${p.margin!.toLocaleString()} on ₦${p.sellPrice.toLocaleString()} sale`
           : `Thin margin of ₦${p.margin!.toLocaleString()} on ₦${p.sellPrice.toLocaleString()} sale`,
       }))
-    alerts = filtered
-  } else {
-    // Use the default threshold from analytics config
-    alerts = getMarginAlerts(margins)
-  }
+      : getMarginAlerts(selectedMargins)
 
   return NextResponse.json({
     alerts,
