@@ -61,18 +61,15 @@ export async function POST(request: NextRequest) {
   const body = await request.json()
   const { threshold, veryThreshold } = body
 
-  if (threshold !== undefined) {
-    // Note: We can't persist config changes without a database model,
-    // so we just acknowledge and use the provided threshold temporarily
-    MARGIN_ALERT_THRESHOLD = threshold
-  }
-  if (veryThreshold !== undefined) {
-    VERY_THIN_MARGIN_THRESHOLD = veryThreshold
-  }
+  // Use provided thresholds temporarily, fall back to defaults
+  const effectiveThreshold = threshold !== undefined ? threshold : MARGIN_ALERT_THRESHOLD
+  const effectiveVeryThreshold = veryThreshold !== undefined ? veryThreshold : VERY_THIN_MARGIN_THRESHOLD
 
   return NextResponse.json({
-    message: 'Margin thresholds updated (session-only)',
+    message: 'Margin thresholds retrieved',
     defaultThreshold: MARGIN_ALERT_THRESHOLD,
     veryThreshold: VERY_THIN_MARGIN_THRESHOLD,
+    effectiveThreshold,
+    effectiveVeryThreshold,
   })
 }
