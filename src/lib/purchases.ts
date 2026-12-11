@@ -239,7 +239,7 @@ async function processExistingPurchase(
 
   return await attemptDelivery({
     transaction,
-    plan: transaction.plan as NonNullable<Awaited<ReturnType<typeof resolveBundle>>>,
+    plan: transaction.plan as any,
     provider,
     replayed: true,
     alreadyProcessing: transaction.status === 'Processing',
@@ -271,6 +271,7 @@ async function currentResult(
   }
 }
 
+/** settles a purchase that was previously in Processing status after provider delivery confirmation. */
 async function settleProcessingPurchase(input: {
   transaction: ExistingPurchase
   providerReference: string | null
@@ -302,7 +303,7 @@ async function settleProcessingPurchase(input: {
     //   • ₦10 per purchase, max ₦50 per transaction (naturally satisfied)
     //   • Reward is a credit (balance increment)
     //   • Audit‑logged and traceable via financial ledger
-    // ── End activity reward ──────────────────────────────────────────────
+    // ── End activity reward ───────────────────────────────────────────────
 
     const actualValuesValid =
       Number.isSafeInteger(input.actualCost) &&
@@ -366,7 +367,7 @@ async function settleProcessingPurchase(input: {
         }
       )
     }
-    // ── End activity reward ────────────────────────────────────────────
+    // ── End activity reward ──────────────────────────────────────────────
 
     const result = await currentResult(
       input.transaction.id,
