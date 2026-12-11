@@ -888,7 +888,10 @@ export async function purchaseDataBundle(
       replayed: false,
     })
   } catch (error) {
-    if (isUniqueViolation(error) && key) {
+    const mayBeConcurrentReplay =
+      isUniqueViolation(error) ||
+      (error instanceof PurchaseError && error.reason === 'price-changed')
+    if (mayBeConcurrentReplay && key) {
       const existing = await prisma.transaction.findUnique({
         where: { idempotencyKey: key },
         include: {
