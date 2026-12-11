@@ -110,6 +110,14 @@ export interface WeekPoint {
   share: number
 }
 
+export interface ThinMarginAlert {
+  planId: string
+  margin: number
+  sellPrice: number
+  bestCost: number
+  message: string
+}
+
 export interface OverviewData {
   salesToday: number
   ordersToday: number
@@ -122,6 +130,51 @@ export interface OverviewData {
     ordersHeld: number
     providersLow: number
     thinMargins: number
+    marginAlerts: ThinMarginAlert[]
+  }
+}
+
+/** Complete Business Intelligence dashboard data. */
+export interface BIDashboardData {
+  /** Total revenue (all-time or period) */
+  totalRevenue: number
+  /** Total profit (all-time or period) */
+  totalProfit: number
+  /** Total expenses/provider costs */
+  totalExpenses: number
+  /** Gross profit margin percentage */
+  grossMarginPercent: number | null
+  /** Net profit margin percentage */
+  netMarginPercent: number | null
+  /** Transaction success rate over the period */
+  successRate: number | null
+  /** Average transaction value */
+  averageTransactionValue: number | null
+  /** Number of active customers */
+  activeCustomers: number
+  /** Number of new customers (period) */
+  newCustomers: number
+  /** Repeat purchase rate */
+  repeatPurchaseRate: number | null
+  /** Top profitable networks */
+  topProfitableNetworks: Array<{ network: string; profit: number }>
+  /** Top profitable plans */
+  topProfitablePlans: Array<{ planId: string; profit: number }>
+  /** Provider performance summary */
+  providerPerformance: Array<{
+    providerId: string
+    name: string
+    successRate: number
+    totalOrders: number
+    totalProfit: number
+  }>
+  /** Daily sales trend (last 30 days) */
+  dailySales: Array<{ date: string; revenue: number; orders: number }>
+  /** Growth indicators */
+  growth: {
+    revenueGrowthPercent: number | null
+    profitGrowthPercent: number | null
+    customerGrowthPercent: number | null
   }
 }
 
@@ -208,6 +261,10 @@ export async function getOverview(now = new Date()): Promise<OverviewData> {
     countThinMargins(),
   ])
 
+  // Get thin margin alerts with messages
+  const allMargins = await getPlanMargins()
+  const marginAlerts = getMarginAlerts(allMargins)
+
   return {
     salesToday,
     ordersToday: today.length,
@@ -219,6 +276,7 @@ export async function getOverview(now = new Date()): Promise<OverviewData> {
       ordersHeld: providersHeld,
       providersLow: lowProviders,
       thinMargins,
+      marginAlerts,
     },
   }
 }
@@ -254,11 +312,26 @@ async function countLowProviders(): Promise<number> {
   ).length
 }
 
-/** Plans whose best margin is thinner than ₦30. */
+/** Plans whose best margin is thinner than the critical threshold. */
 async function countThinMargins(): Promise<number> {
   const margins = await getPlanMargins()
-  return margins.filter((plan) => plan.margin !== null && plan.margin < 30)
+  return margins.filter((plan) => plan.margin !== null && plan.margin < VERY_THIN_MARGIN_THRESHOLD)
     .length
+}
+
+/** Get margin alerts for plans below the alert threshold. */
+export function getMarginAlerts(margins: PlanMarginRow[]): ThinMarginAlert[] {
+  return margins
+    .filter((p) => p.margin !== null && p.margin < MARGIN_ALERT_THRESHOLD)
+    .map((p) => ({
+      planId: p.planId,
+      margin: p.margin!,
+      sellPrice: p.sellPrice,
+      bestCost: p.bestCost ?? 0,
+      message: p.margin! < VERY_THIN_MARGIN_THRESHOLD
+        ? `Critical margin of ₦${p.margin!.toLocaleString()} on ₦${p.sellPrice.toLocaleString()} sale`
+        : `Thin margin of ₦${p.margin!.toLocaleString()} on ₦${p.sellPrice.toLocaleString()} sale`,
+    }))
 }
 
 // ── Prices and margins ────────────────────────────────────────────
@@ -769,4 +842,251 @@ export async function getReferralRows(): Promise<ReferralRow[]> {
       }
     })
     .sort((a, b) => b.earned - a.earned)
+}
+
+/** Generate comprehensive Business Intelligence dashboard data. */
+export async function getBIDashboardData(
+  since?: Date,
+  until?: Date
+): Promise<BIDashboardData> {
+  // Validate dates
+  if (since && isNaN(since.getTime())) {
+    throw new Error('Invalid `since` date parameter')
+  }
+  if (until && isNaN(until.getTime())) {
+    throw new Error('Invalid `until` date parameter')
+  }
+  if (until && since && until < since) {
+    throw new Error('`until` must be after `since`')
+  }
+
+  // Build where clauses
+  const txWhere: any = { typeKey: 'd' }
+  if (since) txWhere.date = { gte: since }
+  if (until) {
+    txWhere.date = txWhere.date || {}
+    txWhere.date.lte = until
+  }
+
+  // Fetch all transactions in the period
+  const transactions = await prisma.transaction.findMany({
+    where: txWhere,
+    include: {
+      user: { select: { id: true, balance: true } },
+      provider: { select: { name: true } },
+      plan: { include: { network: true } },
+      pricingSnapshot: true,
+    },
+    orderBy: { date: 'desc' },
+  })
+
+  // Basic counts and revenue
+  const successful = transactions.filter(
+    (t) => t.status === 'Successful'
+  )
+  const failed = transactions.filter(
+    (t) => t.status === 'Failed'
+  )
+  const pending = transactions.filter(
+    (t) => t.status === 'Pending' || t.status === 'Processing'
+  )
+
+  const totalRevenue = successful.reduce(
+    (sum, t) => sum + Math.abs(t.amount),
+    0
+  )
+  const totalExpenses = transactions
+    .filter((t) => t.pricingSnapshot?.providerCost !== null)
+    .reduce((sum, t) => sum + t.pricingSnapshot.providerCost.cost, 0)
+
+  const totalProfit = totalRevenue - totalExpenses
+  const grossMarginPercent =
+    totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100) : null
+  const netMarginPercent =
+    totalRevenue > 0 ? (((totalRevenue - totalExpenses) / totalRevenue) * 100) : null
+
+  // Success rate
+  const totalTransactions = transactions.length
+  const successfulCount = successful.length
+  const successRate = totalTransactions === 0 ? null : (successfulCount / totalTransactions) * 100
+
+  // Average transaction value
+  const averageTransactionValue =
+    totalTransactions > 0 ? totalRevenue / totalTransactions : null
+
+  // Active customers (users with at least one successful transaction)
+  const activeCustomerIds = new Set(
+    successful.map((t) => t.userId)
+  ).size
+  const activeCustomers = activeCustomerIds
+
+  // New customers (first transaction in the period)
+  const newCustomerIds = new Set(
+    transactions
+      .filter((t) => t.status === 'Successful')
+      .map((t) => t.userId)
+  ).size
+  const newCustomers = newCustomerIds
+
+  // Repeat purchase rate
+  const purchaseCounts = new Map<string, number>()
+  successful.forEach((t) => {
+    purchaseCounts.set(t.userId, (purchaseCounts.get(t.userId) ?? 0) + 1)
+  })
+  const repeatCustomers = Array.from(purchaseCounts.values()).filter(
+    (count) => count > 1
+  ).length
+  const repeatPurchaseRate =
+    activeCustomers > 0 ? (repeatCustomers / activeCustomers) * 100 : null
+
+  // Top profitable networks
+  const networkProfits = new Map<string, number>()
+  successful.forEach((t) => {
+    const network = t.provider?.name ?? 'Unknown'
+    networkProfits.set(
+      network,
+      (networkProfits.get(network) ?? 0) + Math.abs(t.amount)
+    )
+  })
+  const topProfitableNetworks = Array.from(networkProfits.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([network, profit]) => ({ network, profit }))
+
+  // Top profitable plans
+  const planProfits = new Map<string, number>()
+  successful.forEach((t) => {
+    const planId = t.planId ?? 'Unknown'
+    planProfits.set(
+      planId,
+      (planProfits.get(planId) ?? 0) + Math.abs(t.amount)
+    )
+  })
+  const topProfitablePlans = Array.from(planProfits.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([planId, profit]) => ({ planId, profit }))
+
+  // Provider performance
+  const providerPerformanceMap = new Map<string, {
+    success: number
+    total: number
+    profit: number
+  }>()
+
+  transactions.forEach((t) => {
+    const pid = t.providerId ?? 'unknown'
+    if (!providerPerformanceMap.has(pid)) {
+      providerPerformanceMap.set(pid, { success: 0, total: 0, profit: 0 })
+    }
+    const stats = providerPerformanceMap.get(pid)!
+    stats.total++
+    if (t.status === 'Successful') {
+      stats.success++
+      stats.profit += Math.abs(t.amount)
+    }
+  })
+
+  const providerPerformance = Array.from(providerPerformanceMap.entries())
+    .map(([providerId, stats]) => ({
+      providerId,
+      name: providerId === 'unknown' ? 'Unknown' : '',
+      successRate: stats.total > 0 ? (stats.success / stats.total) * 100 : 0,
+      totalOrders: stats.total,
+      totalProfit: stats.profit,
+    }))
+    .sort((a, b) => b.totalProfit - a.totalProfit)
+    .slice(0, 10)
+
+  // Daily sales trend (last 30 days)
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 86_400_000)
+  const dailySalesMap = new Map<string, { revenue: number; orders: number }>()
+
+  for (let i = 0; i < 30; i++) {
+    const day = new Date(Date.now() - i * 86_400_000)
+    const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+    dailySalesMap.set(key, { revenue: 0, orders: 0 })
+  }
+
+  transactions.forEach((t) => {
+    if (t.date && t.date >= thirtyDaysAgo) {
+      const key = `${t.date.getFullYear()}-${String(t.date.getMonth() + 1).padStart(2, '0')}-${String(t.date.getDate()).padStart(2, '0')}`
+      if (dailySalesMap.has(key)) {
+        const current = dailySalesMap.get(key)!
+        dailySalesMap.set(key, {
+          revenue: current.revenue + Math.abs(t.amount),
+          orders: current.orders + 1,
+        })
+      }
+    }
+  })
+
+  const dailySales = Array.from(dailySalesMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .reverse()
+    .map(([date, { revenue, orders }]) => ({
+      date,
+      revenue,
+      orders,
+    }))
+
+  // Growth indicators (compare previous period to current period)
+  const currentPeriodEnd = new Date()
+  const currentPeriodStart = since ?? new Date(currentPeriodEnd.getTime() - 30 * 86_400_000)
+  const previousPeriodEnd = new Date(currentPeriodStart.getTime() - 1)
+  const previousPeriodStart = new Date(currentPeriodStart.getTime() - 30 * 86_400_000)
+
+  const prevTransactions = await prisma.transaction.findMany({
+    where: {
+      typeKey: 'd',
+      date: { gte: previousPeriodStart, lt: previousPeriodEnd },
+    },
+    include: {
+      user: { select: { id: true } },
+      pricingSnapshot: true,
+    },
+  })
+
+  const prevSuccessful = prevTransactions.filter(
+    (t) => t.status === 'Successful'
+  )
+  const prevRevenue = prevSuccessful.reduce(
+    (sum, t) => sum + Math.abs(t.amount),
+    0
+  )
+  const prevTransactionCount = prevTransactions.length
+  const prevSuccessfulCount = prevSuccessful.length
+
+  const revenueGrowthPercent =
+    prevRevenue > 0
+      ? ((totalRevenue - prevRevenue) / prevRevenue) * 100
+      : null
+  const profitGrowthPercent =
+    prevRevenue > 0 ? ((totalProfit - (prevRevenue - totalExpenses)) / prevRevenue) * 100 : null
+  const customerGrowthPercent =
+    prevSuccessfulCount > 0
+      ? ((activeCustomers - prevSuccessfulCount) / prevSuccessfulCount) * 100
+      : null
+
+  return {
+    totalRevenue,
+    totalProfit,
+    totalExpenses,
+    grossMarginPercent,
+    netMarginPercent,
+    successRate,
+    averageTransactionValue,
+    activeCustomers,
+    newCustomers,
+    repeatPurchaseRate,
+    topProfitableNetworks,
+    topProfitablePlans,
+    providerPerformance,
+    dailySales,
+    growth: {
+      revenueGrowthPercent,
+      profitGrowthPercent,
+      customerGrowthPercent,
+    },
+  }
 }

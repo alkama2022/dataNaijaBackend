@@ -349,6 +349,30 @@ function isUnresolved(status: string): boolean {
   return status === 'Pending' || status === 'Processing'
 }
 
+/** Detect potential duplicate transactions (same phone, same amount, within window). */
+async function detectPotentialDuplicate(
+  userId: string,
+  phone: string,
+  amount: number,
+  windowMs: number = 24 * 60 * 60 * 1000 // 24 hours default
+): Promise<boolean> {
+  const since = new Date(Date.now() - windowMs)
+  const transactions = await prisma.transaction.findMany({
+    where: {
+      userId,
+      phone,
+      date: { gte: since },
+      status: 'Successful',
+    },
+    select: { id: true, amount: true, date: true },
+  })
+
+  // Check for same amount within the window
+  return transactions.some(
+    (t) => Math.abs(t.amount - amount) <= 50 // Allow ₦50 tolerance
+  )
+}
+
 async function currentResult(
   transactionId: string,
   userId: string,
@@ -924,4 +948,114 @@ export async function reconcilePendingPurchase(
     },
     provider
   )
+}
+
+/** Reconciliation summary for admin dashboard. */
+export interface ReconciliationSummary {
+  totalTransactions: number
+  successful: number
+  failed: number
+  pending: number
+  duplicated: number
+  totalRevenue: number
+  totalCost: number
+  totalProfit: number
+  reconciliationErrors: string[]
+}
+
+/** Generate reconciliation summary for a user or time period. */
+export async function getReconciliationSummary(
+  userId?: string,
+  since?: Date,
+  until?: Date
+): Promise<ReconciliationSummary> {
+  whereClause: {
+    userId?: string
+    typeKey: string
+    date?: { gte: Date; lte?: Date }
+  }
+
+  const baseWhere: any = { typeKey: 'd' }
+  if (userId) baseWhere.userId = userId
+  if (since) baseWhere.date = { gte: since }
+  if (until) {
+    baseWhere.date = baseWhere.date || {}
+    baseWhere.date.lte = until
+  }
+
+  const transactions = await prisma.transaction.findMany({
+    where: baseWhere,
+    include: {
+      user: { select: { id: true } },
+      provider: { select: { name: true } },
+      pricingSnapshot: true,
+    },
+    orderBy: { date: 'desc' },
+  })
+
+  const successful = transactions.filter(
+    (t) => t.status === 'Successful'
+  ).length
+  const failed = transactions.filter(
+    (t) => t.status === 'Failed'
+  ).length
+  const pending = transactions.filter(
+    (t) => t.status === 'Pending' || t.status === 'Processing'
+  ).length
+
+  // Detect duplicates: same phone, same amount within 24h window
+  const duplicates: Set<string> = new Set()
+  const phoneAmountGroups: Map<string, Array<{ transaction: any; index: number }>> = new Map()
+
+  transactions.forEach((t, idx) => {
+    const key = `${t.phone}:${Math.round(Math.abs(t.amount))}`
+    if (!phoneAmountGroups.has(key)) {
+      phoneAmountGroups.set(key, [])
+    }
+    phoneAmountGroups.get(key)!.push({ transaction: t, index: idx })
+  })
+
+  // Find groups with more than one transaction (potential duplicates)
+  for (const [, group] of phoneAmountGroups) {
+    if (group.length > 1) {
+      // Mark all but the first as potential duplicates
+      for (let i = 1; i < group.length; i++) {
+        duplicates.add(group[i].transaction.id)
+      }
+    }
+  })
+
+  const totalRevenue = transactions
+    .filter((t) => t.status === 'Successful')
+    .reduce((sum, t) => sum + Math.abs(t.amount), 0)
+
+  // Get provider costs for successful transactions
+  const successfulTransactions = transactions.filter(
+    (t) => t.status === 'Successful' && t.providerCost !== null
+  )
+
+  const totalCost = successfulTransactions.reduce(
+    (sum, t) => sum + (t.providerCost?.cost ?? 0), 0
+  )
+
+  const totalProfit = totalRevenue - totalCost
+
+  const reconciliationErrors: string[] = []
+  if (duplicates.size > 0) {
+    reconciliationErrors.push(
+      `${duplicates.size} potential duplicate transactions detected`
+    )
+  }
+
+  return {
+    totalTransactions: transactions.length,
+    successful,
+    failed,
+    pending,
+    duplicated: duplicates.size,
+    totalRevenue,
+    totalCost,
+    totalProfit,
+    reconciliationErrors,
+  }
 }
