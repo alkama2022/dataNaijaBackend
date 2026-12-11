@@ -22,6 +22,11 @@ import { getSettings, settingNumber } from './settings'
 
 const BUSINESS_TIMEZONE = 'Africa/Lagos'
 
+/** Reward configuration (profit-safe limits) */
+export const REWARD_PER_TRANSACTION = 50 // Max reward per transaction in Naira
+export const REWARD_MONTHLY_CAP = 200 // Max reward per customer per month in Naira
+export const DEFAULT_ACTIVITY_REWARD = 10 // Default activity reward per successful purchase in Naira
+
 /** The start of the Nigerian business day that contains [now]. */
 export function businessDayStart(now = new Date()): Date {
   const parts = getZonedParts(now, BUSINESS_TIMEZONE)
