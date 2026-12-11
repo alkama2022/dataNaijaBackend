@@ -70,13 +70,11 @@ model SavedPhoneNumber {
   @@unique([userId, phone])
 }
 
-/**
- * Ensures no duplicate phone numbers per user.
- * A user cannot save the same phone number twice.
- */
-<!-- Preserve the existing, unkeyed user snapshot table without exposing it in
-// Prisma Client or allowing schema pushes to remove its rows. -->
+// Ensures no duplicate phone numbers per user.
+  // A user cannot save the same phone number twice.
 model LegacyUserSnapshot {
+  // Preserve the existing, unkeyed user snapshot table without exposing it in
+  // Prisma Client or allowing schema pushes to remove its rows.
   id                 String?   @db.Text
   phone              String?   @db.Text
   adminUsername      String?   @db.Text
