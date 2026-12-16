@@ -211,4 +211,6 @@ export const profileUpdateSchema = z.object({
     .email('Invalid email address')
     .nullable()
     .optional(),
+  fingerprintEnabled: z.boolean().optional(),
+  balanceHidden: z.boolean().optional(),
 })

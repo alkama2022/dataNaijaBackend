@@ -6,6 +6,28 @@ export const PAYSTACK_CALLBACK_URL = process.env.PAYSTACK_CALLBACK_URL ?? ''
 
 const PAYSTACK_BASE_URL = 'https://api.paystack.co'
 
+/** Upper bound for a single Paystack HTTP call. */
+const PAYSTACK_TIMEOUT_MS = Number(process.env.PAYSTACK_TIMEOUT_MS ?? '15000')
+
+function paystackTimeoutMs(): number {
+  return Number.isSafeInteger(PAYSTACK_TIMEOUT_MS) && PAYSTACK_TIMEOUT_MS > 0
+    ? PAYSTACK_TIMEOUT_MS
+    : 15000
+}
+
+async function paystackFetch(
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), paystackTimeoutMs())
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 /** True when a live payment gateway is configured for wallet funding. */
 export function isGatewayConfigured(): boolean {
   return Boolean(process.env.PAYSTACK_SECRET_KEY?.trim())
@@ -32,7 +54,7 @@ export interface PaymentInitResult {
  */
 export async function createPayment(input: PaymentInit): Promise<PaymentInitResult> {
   const secret = process.env.PAYSTACK_SECRET_KEY ?? ''
-  const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/initialize`, {
+  const response = await paystackFetch(`${PAYSTACK_BASE_URL}/transaction/initialize`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${secret}`,
@@ -69,11 +91,14 @@ export interface VerifiedPayment {
 /** Verifies a payment by its gateway reference. */
 export async function verifyPayment(reference: string): Promise<VerifiedPayment | null> {
   const secret = process.env.PAYSTACK_SECRET_KEY ?? ''
-  const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`, {
-    headers: {
-      Authorization: `Bearer ${secret}`,
-    },
-  })
+  const response = await paystackFetch(
+    `${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${secret}`,
+      },
+    }
+  )
   const body = (await response.json().catch(() => null)) as
     | { data?: { status?: string; amount?: number; currency?: string; reference?: string } | null }
     | null
@@ -211,6 +236,110 @@ export async function creditWalletAfterSuccessfulPayment(input: {
         currency: input.currency,
         title: input.title,
         subtitle: input.subtitle,
+      },
+    })
+  }
+
+  return result
+}
+
+export interface ReversalResult {
+  reversed: boolean
+  alreadyReversed: boolean
+  amount: number
+  balance: number | null
+}
+
+/**
+ * Reverses a previously credited wallet funding after a gateway-side
+ * refund or chargeback. Exactly-once: only a `Credited` intent whose
+ * refunded amount covers the full credited amount is reversed.
+ */
+export async function reverseWalletAfterRefund(input: {
+  ref: string
+  amountKobo: number
+  reason?: string
+}): Promise<ReversalResult> {
+  const result = await prisma.$transaction(async (tx) => {
+    const payment = await tx.walletPayment.findUnique({
+      where: { reference: input.ref },
+    })
+    if (!payment) {
+      throw new PaymentIntentError('Payment reference not found.')
+    }
+    if (payment.status === 'Refunded') {
+      const user = await tx.user.findUnique({
+        where: { id: payment.userId },
+        select: { balance: true },
+      })
+      return {
+        reversed: false,
+        alreadyReversed: true,
+        amount: payment.amount,
+        balance: user?.balance ?? null,
+      }
+    }
+    if (payment.status !== 'Credited') {
+      throw new PaymentIntentError('Only credited payments can be reversed.')
+    }
+    if (
+      !Number.isSafeInteger(input.amountKobo) ||
+      input.amountKobo < payment.amount * 100
+    ) {
+      throw new PaymentIntentError(
+        'Refunded amount does not cover the credited funding.'
+      )
+    }
+
+    const claimed = await tx.walletPayment.updateMany({
+      where: { id: payment.id, status: 'Credited' },
+      data: { status: 'Refunded', reviewNote: input.reason ?? null },
+    })
+    if (claimed.count !== 1) {
+      return {
+        reversed: false,
+        alreadyReversed: true,
+        amount: payment.amount,
+        balance: null,
+      }
+    }
+
+    const reversalRef = `${payment.reference}-R`
+    const user = await tx.user.update({
+      where: { id: payment.userId },
+      data: { balance: { decrement: payment.amount } },
+      select: { balance: true },
+    })
+    await tx.transaction.create({
+      data: {
+        userId: payment.userId,
+        title: 'Wallet Funding Reversed',
+        subtitle: input.reason ?? 'Gateway refund',
+        amount: -payment.amount,
+        status: 'Successful',
+        phone: '-',
+        ref: reversalRef,
+        typeKey: 'w',
+        date: new Date(),
+      },
+    })
+    return {
+      reversed: true,
+      alreadyReversed: false,
+      amount: payment.amount,
+      balance: user.balance,
+    }
+  })
+
+  if (result.reversed) {
+    await writeAuditLog({
+      actorType: 'system',
+      transactionRef: input.ref,
+      eventType: 'wallet.refund_reversed',
+      outcome: 'success',
+      metadata: {
+        amount: result.amount,
+        reason: input.reason ?? 'gateway_refund',
       },
     })
   }

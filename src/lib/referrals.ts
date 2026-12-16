@@ -165,7 +165,12 @@ export async function creditReferralForPurchase(input: {
     if (payout > 0) {
       await tx.user.update({
         where: { id: referrer.id },
-        data: { referralBonus: { increment: payout } },
+        // The bonus is immediately spendable: both the display counter and
+        // the wallet balance move in the same transaction.
+        data: {
+          referralBonus: { increment: payout },
+          balance: { increment: payout },
+        },
       })
     }
 
@@ -217,7 +222,10 @@ export async function reverseReferralForPurchase(
   if (reward.amount > 0) {
     await tx.user.update({
       where: { id: reward.referrerId },
-      data: { referralBonus: { decrement: reward.amount } },
+      data: {
+        referralBonus: { decrement: reward.amount },
+        balance: { decrement: reward.amount },
+      },
     })
 
     const referral = await tx.referral.findFirst({

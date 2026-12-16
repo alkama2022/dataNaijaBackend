@@ -241,4 +241,70 @@ describe('Paystack wallet funding settlement', () => {
     expect((await response.json()).credited).toBe(true)
     expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(1500)
   })
+
+  test('a Paystack refund webhook reverses using transaction_reference', async () => {
+    const user = await createUser({ balance: 1500 })
+    const ref = 'DN-PAYMENT-REFUND'
+    await prisma.walletPayment.create({
+      data: { reference: ref, userId: user.id, amount: 500, currency: 'NGN', status: 'Credited' },
+    })
+    const rawBody = JSON.stringify({
+      event: 'refund.processed',
+      data: { transaction_reference: ref, amount: '50000', currency: 'NGN' },
+    })
+    const signature = crypto
+      .createHmac('sha512', TEST_SECRET)
+      .update(rawBody)
+      .digest('hex')
+    const request = new NextRequest(
+      new Request(`${BASE}/api/webhooks/paystack`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-paystack-signature': signature,
+        },
+        body: rawBody,
+      })
+    )
+
+    const response = await paystackWebhook(request)
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).reversed).toBe(true)
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(1000)
+  })
+
+  test('a Paystack dispute webhook reverses using the nested transaction reference', async () => {
+    const user = await createUser({ balance: 1500 })
+    const ref = 'DN-PAYMENT-DISPUTE'
+    await prisma.walletPayment.create({
+      data: { reference: ref, userId: user.id, amount: 500, currency: 'NGN', status: 'Credited' },
+    })
+    const rawBody = JSON.stringify({
+      event: 'charge.dispute.create',
+      data: {
+        transaction: { reference: ref, amount: 50000, currency: 'NGN' },
+      },
+    })
+    const signature = crypto
+      .createHmac('sha512', TEST_SECRET)
+      .update(rawBody)
+      .digest('hex')
+    const request = new NextRequest(
+      new Request(`${BASE}/api/webhooks/paystack`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-paystack-signature': signature,
+        },
+        body: rawBody,
+      })
+    )
+
+    const response = await paystackWebhook(request)
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).reversed).toBe(true)
+    expect((await prisma.user.findUnique({ where: { id: user.id } }))?.balance).toBe(1000)
+  })
 })

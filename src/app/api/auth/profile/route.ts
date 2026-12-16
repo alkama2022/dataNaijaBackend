@@ -10,9 +10,8 @@ export const dynamic = 'force-dynamic'
 
 /**
  * Update the customer's own profile.
- * Body: { fullName?, email? } — both optional but at least one must be
- * present. The email is uniqueness-checked with a 409 on conflict.
- * Returns the updated profile.
+ * Body: { fullName?, email?, fingerprintEnabled?, balanceHidden? }
+ * At least one field must be supplied.
  */
 export const PATCH = withLogging(async function PATCH(request: NextRequest) {
   try {
@@ -30,10 +29,15 @@ export const PATCH = withLogging(async function PATCH(request: NextRequest) {
       )
     }
 
-    const { fullName, email } = parsed.data
-    if (fullName === undefined && email === undefined) {
+    const { fullName, email, fingerprintEnabled, balanceHidden } = parsed.data
+    if (
+      fullName === undefined &&
+      email === undefined &&
+      fingerprintEnabled === undefined &&
+      balanceHidden === undefined
+    ) {
       return NextResponse.json(
-        { error: 'Nothing to update: provide fullName and/or email' },
+        { error: 'Nothing to update: provide fullName, email, fingerprintEnabled and/or balanceHidden' },
         { status: 400 }
       )
     }
@@ -53,12 +57,16 @@ export const PATCH = withLogging(async function PATCH(request: NextRequest) {
       data: {
         ...(fullName !== undefined ? { fullName } : {}),
         ...(email !== undefined ? { email } : {}),
+        ...(fingerprintEnabled !== undefined ? { fingerprintEnabled } : {}),
+        ...(balanceHidden !== undefined ? { balanceHidden } : {}),
       },
       select: {
         id: true,
         fullName: true,
         email: true,
         phone: true,
+        fingerprintEnabled: true,
+        balanceHidden: true,
       },
     })
 
@@ -68,7 +76,12 @@ export const PATCH = withLogging(async function PATCH(request: NextRequest) {
       customerId: auth.userId,
       eventType: 'profile.update',
       outcome: 'success',
-      newState: { fullName: updated.fullName, email: updated.email },
+      newState: {
+        fullName: updated.fullName,
+        email: updated.email,
+        fingerprintEnabled: updated.fingerprintEnabled,
+        balanceHidden: updated.balanceHidden,
+      },
     })
 
     return NextResponse.json({ user: updated })

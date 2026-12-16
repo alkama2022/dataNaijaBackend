@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'crypto'
 
 function getKey(): Buffer {
   const hex = process.env.KYC_ENCRYPTION_KEY ?? ''
@@ -23,6 +23,20 @@ export function encrypt(plaintext: string): string {
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
   const authTag = cipher.getAuthTag()
   return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`
+}
+
+/**
+ * Deterministic HMAC-SHA256 of a sensitive identifier.
+ *
+ * Used to enforce "one identity number, one account" without storing the
+ * identifier in a comparable form. The keyed hash never leaves the server.
+ */
+export function deterministicIdHash(value: string): string {
+  const key = process.env.KYC_HASH_KEY ?? process.env.JWT_SECRET ?? ''
+  if (!key) {
+    throw new Error('KYC_HASH_KEY (or JWT_SECRET) must be set to hash identities')
+  }
+  return createHmac('sha256', key).update(value).digest('hex')
 }
 
 /**

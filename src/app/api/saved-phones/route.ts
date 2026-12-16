@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { authenticateRequest } from '@/lib/auth-middleware'
 import { phoneSchema } from '@/lib/validators'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * GET /api/saved-phones
  * Returns all saved phone numbers for the authenticated user.
@@ -44,7 +46,10 @@ export async function POST(request: NextRequest) {
   }
 
   const phone = parsed.data
-  const { label } = body
+  const label =
+    typeof body.label === 'string' && body.label.trim().length > 0
+      ? body.label.trim().slice(0, 80)
+      : 'My Number'
 
   // Check for duplicate phone number for this user
   const existing = await prisma.savedPhoneNumber.findFirst({
@@ -60,7 +65,7 @@ export async function POST(request: NextRequest) {
   const savedPhone = await prisma.savedPhoneNumber.create({
     data: {
       phone,
-      label: label ?? 'My Number',
+      label,
       userId: auth.userId,
     },
   })
@@ -68,35 +73,6 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({ success: true, savedPhone }, { status: 201 })
 }
 
-/**
- * DELETE /api/saved-phones/:id
- * Deletes a saved phone number by ID (must belong to the authenticated user).
- */
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: { id: string } }
-) {
-  const auth = await authenticateRequest(request)
-  if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status })
-  }
-
-  const { id } = params
-
-  // Verify ownership before deleting
-  const existing = await prisma.savedPhoneNumber.findFirst({
-    where: { id, userId: auth.userId },
-  })
-  if (!existing) {
-    return NextResponse.json(
-      { error: 'Saved phone number not found or not authorized.' },
-      { status: 404 }
-    )
-  }
-
-  await prisma.savedPhoneNumber.delete({
-    where: { id },
-  })
-
-  return NextResponse.json({ success: true })
-}
+// Deletion lives at DELETE /api/saved-phones/:id
+// (src/app/api/saved-phones/[id]/route.ts), where the dynamic segment can
+// actually reach the handler with an id.
