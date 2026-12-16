@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
+import { headers } from 'next/headers'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@/lib/prisma'
 import { signToken } from '@/lib/auth'
@@ -20,6 +21,9 @@ import {
 import { writeAuditLog } from '@/lib/audit'
 import { logger } from '@/lib/logger'
 import { syncProviderPrices } from '@/lib/provider-pricing-sync'
+import { consume } from '@/lib/rate-limit'
+import { calculateCurrentPrice } from '@/lib/pricing'
+import { computeNextRun, resolveAnchor } from '@/lib/auto_buy/schedule'
 import { encryptPaymentField } from '@/lib/payment-encryption'
 import { validateNuban } from '@/lib/validators'
 
@@ -66,6 +70,19 @@ export async function signInAction(formData: FormData) {
     fail('/admin/signin', 'Invalid credentials')
   }
 
+  const clientIp =
+    ((await headers()).get('x-forwarded-for'))?.split(',')[0]?.trim() ?? 'unknown'
+  const [userLimit, ipLimit] = await Promise.all([
+    consume('admin-signin:u:' + adminUsername, { limit: 5, windowMs: 15 * 60_000 }),
+    consume('admin-signin:i:' + clientIp, { limit: 20, windowMs: 15 * 60_000 }),
+  ])
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    await writeAuditLog({
+      actorType: 'admin', eventType: 'admin.signin.rate_limited',
+      outcome: 'failure', metadata: { reason: 'too_many_attempts' },
+    })
+    fail('/admin/signin', 'Too many sign-in attempts. Please try again later.')
+  }
   let user: Awaited<ReturnType<typeof prisma.user.findUnique>>
   try {
     user = await prisma.user.findUnique({ where: { adminUsername } })
