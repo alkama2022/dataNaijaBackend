@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { authenticateRequest } from '@/lib/auth-middleware'
 import { kycSchema } from '@/lib/validators'
 import { verifyKycIdentity } from '@/lib/kyc'
-import { encrypt } from '@/lib/crypto'
+import { deterministicIdHash, encrypt } from '@/lib/crypto'
 import { consume } from '@/lib/rate-limit'
 import { logger } from '@/lib/logger'
 import { withLogging } from '@/lib/api-logger'
@@ -14,8 +14,8 @@ import { writeAuditLog } from '@/lib/audit'
  * Protected route.
  *
  * The verification itself is delegated to a real identity provider. The
- * account is only marked verified when that provider confirms; a failed or
- * unconfigured provider never marks the account verified.
+ * account is only marked verified when that provider confirms. One identity
+ * number may be linked to exactly one account (enforced via kycIdHash).
  */
 export const POST = withLogging(async function POST(request: NextRequest) {
   try {
@@ -44,7 +44,6 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    // Audit: submitted — do NOT include the kycId value
     await writeAuditLog({
       actorType: 'customer',
       actorId: userId,
@@ -70,18 +69,60 @@ export const POST = withLogging(async function POST(request: NextRequest) {
       )
     }
 
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        kycVerified: true,
-        kycType: type,
-        kycId: encrypt(id),
-      },
+    // Enforce one-identity-one-account via a deterministic hash.
+    const idHash = deterministicIdHash(type + ':' + id)
+    const dupe = await prisma.user.findFirst({
+      where: { kycIdHash: idHash, id: { not: userId } },
+      select: { id: true },
     })
+    if (dupe) {
+      await writeAuditLog({
+        actorType: 'customer',
+        actorId: userId,
+        customerId: userId,
+        eventType: 'kyc.duplicate_identity',
+        outcome: 'failure',
+        metadata: { type },
+      })
+      return NextResponse.json(
+        {
+          success: false,
+          verified: false,
+          error: 'This identification number is already linked to another account.',
+        },
+        { status: 409 }
+      )
+    }
 
-    // Audit: verified — do NOT include the kycId value
-    // NOTE: kycId is stored AES-256-GCM encrypted (see src/lib/crypto.ts).
-    // Any future code that reads user.kycId for display must call decrypt(user.kycId).
+    let user
+    try {
+      user = await prisma.user.update({
+        where: { id: userId },
+        data: {
+          kycVerified: true,
+          kycType: type,
+          kycId: encrypt(id),
+          kycIdHash: idHash,
+        },
+      })
+    } catch (err) {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        (err as { code?: string }).code === 'P2002'
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            verified: false,
+            error: 'This identification number is already linked to another account.',
+          },
+          { status: 409 }
+        )
+      }
+      throw err
+    }
+
     await writeAuditLog({
       actorType: 'customer',
       actorId: userId,

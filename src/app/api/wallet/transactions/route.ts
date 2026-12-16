@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic'
 
 /**
  * List the current user's transactions.
- * Query params: `?status=All|Successful|Pending|Failed&query=search text&skip=0&take=20`
+ * Query params: `?status=All|Successful|Pending|Failed&q=search text&skip=0&take=20`
+ * The legacy `query` parameter is accepted as an alias for `q`.
  * Protected route. Results are ordered by date descending (newest first).
  */
 export const GET = withLogging(async function GET(request: NextRequest) {
@@ -21,7 +22,8 @@ export const GET = withLogging(async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url)
     const statusFilter = searchParams.get('status') || 'All'
-    const query = searchParams.get('q') || ''
+    // Accept both ?q= (current) and ?query= (legacy) so old clients continue to work.
+    const query = searchParams.get('q') ?? searchParams.get('query') ?? ''
     const typeFilter = searchParams.get('type') || 'All'
     const dateFrom = searchParams.get('dateFrom')
     const dateTo = searchParams.get('dateTo')

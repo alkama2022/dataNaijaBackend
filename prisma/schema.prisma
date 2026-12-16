@@ -22,6 +22,9 @@ model User {
   kycVerified        Boolean  @default(false)
   kycType            String? // 'BVN' or 'NIN'
   kycId              String?
+  // Keyed HMAC-SHA256 of the identity number; unique so one ID cannot
+  // be linked to more than one account without exposing the value.
+  kycIdHash          String?  @unique
   fingerprintEnabled Boolean  @default(false)
   balanceHidden      Boolean  @default(false)
   referralCode       String   @unique

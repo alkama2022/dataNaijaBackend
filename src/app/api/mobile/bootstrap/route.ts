@@ -3,6 +3,7 @@ import { authenticateRequest } from '@/lib/auth-middleware'
 import { prisma } from '@/lib/prisma'
 import { withLogging } from '@/lib/api-logger'
 import { getPublicDataPrices } from '@/lib/pricing'
+import { decryptPaymentField } from '@/lib/payment-encryption'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,7 +20,7 @@ export const GET = withLogging(async function GET(request: NextRequest) {
       plans,
       recentTransactions,
       notifications,
-      paymentMethods,
+      rawPaymentMethods,
     ] = await Promise.all([
       prisma.user.findUnique({
         where: { id: auth.userId },
@@ -75,6 +76,19 @@ export const GET = withLogging(async function GET(request: NextRequest) {
     }
 
     const { pinHash, ...profile } = user
+
+    // Decrypt bank details server-side so the mobile client never receives ciphertext.
+    const paymentMethods = rawPaymentMethods.map((method) => ({
+      key: method.key,
+      name: method.name,
+      type: method.type,
+      gateway: method.gateway,
+      instructions: method.instructions,
+      accountName: method.accountName ? decryptPaymentField(method.accountName) : null,
+      accountNumber: method.accountNumber ? decryptPaymentField(method.accountNumber) : null,
+      bankName: method.bankName ? decryptPaymentField(method.bankName) : null,
+    }))
+
     return NextResponse.json(
       {
         profile: { ...profile, pinSet: pinHash != null },

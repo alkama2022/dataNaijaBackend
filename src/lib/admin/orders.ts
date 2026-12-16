@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { writeAuditLog } from '@/lib/audit'
-import { reverseReferralForPurchase } from '@/lib/referrals'
+import { reverseReferralForPurchase, creditReferralForPurchase } from '@/lib/referrals'
 
 /**
  * The order operations the admin panel can perform.
@@ -15,8 +15,9 @@ export class OrderError extends Error {}
 /**
  * Marks a held order as delivered.
  *
- * Only orders that are still held can be marked — a delivered or a
- * refunded order is left alone, so the action cannot be replayed.
+ * Mirrors the automatic settlement path: writes ledger entries, credits the
+ * referral reward, and marks the transaction Successful — all idempotent via
+ * skipDuplicates on the ledger.
  */
 export async function markOrderDelivered(
   transactionId: string
@@ -40,6 +41,50 @@ export async function markOrderDelivered(
   if (updated.count !== 1) {
     throw new OrderError('This order was already updated. Refresh and try again.')
   }
+
+  // Write ledger entries so this delivery appears correctly in reconciliation
+  // and margin reports — same rows the automatic settlement path produces.
+  const snapshot = await prisma.transactionPricingSnapshot.findUnique({
+    where: { transactionId },
+  })
+  if (snapshot) {
+    await prisma.financialLedgerEntry.createMany({
+      data: [
+        {
+          transactionId,
+          category: 'customer_revenue',
+          amount: Math.abs(transaction.amount),
+          reference: transaction.ref,
+        },
+        {
+          transactionId,
+          category: 'provider_cost',
+          amount: -(snapshot.providerCost ?? 0),
+          reference: transaction.ref,
+        },
+      ],
+      skipDuplicates: true,
+    })
+  }
+
+  // Credit the referral reward now that delivery is confirmed.
+  await creditReferralForPurchase({
+    buyerId: transaction.userId,
+    transactionRef: transaction.ref,
+    amount: Math.abs(transaction.amount),
+    cost: snapshot?.providerCost ?? undefined,
+  }).catch(() => {
+    // Non-fatal: a referral failure must not roll back the delivery confirmation.
+  })
+
+  await writeAuditLog({
+    actorType: 'admin',
+    transactionRef: transaction.ref,
+    customerId: transaction.userId,
+    eventType: 'admin.order.delivered',
+    outcome: 'success',
+    metadata: { transactionId },
+  })
 
   return transaction.ref
 }

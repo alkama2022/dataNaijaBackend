@@ -66,7 +66,9 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       data: {
         lastMessageAt: created.createdAt,
         agentUnread: { increment: 1 },
-        status: conversation.status === 'Resolved' ? 'Reopened' : 'Open',
+        // Preserve Pending (agent awaiting customer reply) rather than
+        // resetting it to Open on every incoming customer message.
+        status: conversation.status === 'Resolved' ? 'Reopened' : conversation.status,
       },
     })
     return created

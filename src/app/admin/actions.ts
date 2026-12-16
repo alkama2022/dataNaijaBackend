@@ -202,8 +202,9 @@ export async function savePlanPrices(formData: FormData) {
             providerId: update.providerId,
             planId: update.planId,
             cost: update.cost,
+            source: 'manual',
           },
-          update: { cost: update.cost },
+          update: { cost: update.cost, source: 'manual', lastSyncError: null },
         })
       }
     }
@@ -1115,16 +1116,52 @@ export async function toggleAutoBuy(formData: FormData) {
     fail('/admin/auto-buy', 'Schedule not found.')
   }
 
-  await prisma.autoBuySchedule.update({
-    where: { id: scheduleId },
-    data: { status, pendingSlot: null },
-  })
+  if (status === 'Active' && schedule.planId) {
+    let currentSellingPrice = schedule.price
+    try {
+      const priced = await calculateCurrentPrice(schedule.planId)
+      if (priced.sellingPrice > schedule.price) {
+        fail('/admin/auto-buy',
+          'Bundle price rose to \u20a6' + priced.sellingPrice +
+          '. Customer must confirm before this rule can resume.')
+      }
+      currentSellingPrice = priced.sellingPrice
+    } catch {
+      // Pricing unavailable; resume at stored price, runner will re-check.
+    }
+    const now = new Date()
+    const anchorAt = resolveAnchor({
+      from: now, timezone: schedule.timezone,
+      unit: schedule.unit as 'hours' | 'days' | 'weeks' | 'months',
+      interval: schedule.interval, daysOfWeek: schedule.daysOfWeek,
+      timeOfDay: schedule.timeOfDay, startDate: null,
+    })
+    await prisma.autoBuySchedule.update({
+      where: { id: scheduleId },
+      data: {
+        status, price: currentSellingPrice, anchorAt,
+        nextRunAt: computeNextRun(
+          { frequency: schedule.frequency, interval: schedule.interval,
+            unit: schedule.unit as 'hours' | 'days' | 'weeks' | 'months',
+            daysOfWeek: schedule.daysOfWeek, timeOfDay: schedule.timeOfDay,
+            timezone: schedule.timezone, anchorAt },
+          now
+        ),
+        pendingSlot: null, consecutiveFailures: 0,
+      },
+    })
+  } else {
+    await prisma.autoBuySchedule.update({
+      where: { id: scheduleId },
+      data: { status, pendingSlot: null },
+    })
+  }
   revalidatePath('/admin/auto-buy')
   flash(
     '/admin/auto-buy',
     status === 'Active'
-      ? `${schedule.network} ${schedule.planGb} is active again.`
-      : `${schedule.network} ${schedule.planGb} paused.`
+      ? schedule.network + ' ' + schedule.planGb + ' is active again.'
+      : schedule.network + ' ' + schedule.planGb + ' paused.'
   )
 }
 
@@ -1166,7 +1203,7 @@ export async function saveReferralSettings(formData: FormData) {
   revalidatePath('/admin/referrals')
   flash(
     '/admin/referrals',
-    'Referral settings saved. The current purchase flow does not yet apply these rewards.'
+    'Referral settings saved. Rewards are credited to referrers on every confirmed purchase.'
   )
 }
 
@@ -1203,7 +1240,7 @@ export async function saveRoutingSettings(formData: FormData) {
   revalidatePath('/admin/providers')
   flash(
     '/admin/providers',
-    'Routing rules saved. Purchases are not yet connected to provider routing.'
+    'Routing rules saved. Purchases use these weights when selecting a provider.'
   )
 }
 
