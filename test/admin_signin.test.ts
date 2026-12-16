@@ -16,6 +16,10 @@ jest.mock('@/lib/audit', () => ({
   writeAuditLog: jest.fn(),
 }))
 
+jest.mock('@/lib/rate-limit', () => ({
+  consume: jest.fn(async () => ({ allowed: true, remaining: 4 })),
+}))
+
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => {
     throw new Error(`REDIRECT:${path}`)
@@ -23,6 +27,11 @@ jest.mock('next/navigation', () => ({
 }))
 
 jest.mock('next/headers', () => ({
+  headers: () => ({
+    get: (name: string) => name.toLowerCase() === 'x-forwarded-for'
+      ? '127.0.0.1'
+      : null,
+  }),
   cookies: () => ({
     set: jest.fn(),
     get: jest.fn(),
@@ -35,7 +44,7 @@ beforeEach(() => {
 })
 
 function adminRecord(overrides: Partial<User> = {}): User {
-  return {
+  const record: User = {
     id: 'admin-id',
     phone: '08055555555',
     adminUsername: 'my-admin',
@@ -46,6 +55,7 @@ function adminRecord(overrides: Partial<User> = {}): User {
     kycVerified: false,
     kycType: null,
     kycId: null,
+    kycIdHash: null,
     fingerprintEnabled: false,
     balanceHidden: false,
     referralCode: 'ADM1234',
@@ -60,6 +70,7 @@ function adminRecord(overrides: Partial<User> = {}): User {
     updatedAt: new Date(),
     ...overrides,
   }
+  return { ...record, kycIdHash: overrides.kycIdHash ?? null }
 }
 
 function signInForm(username: string, password: string) {
