@@ -954,89 +954,95 @@ export async function getReconciliationSummary(
   since?: Date,
   until?: Date
 ): Promise<ReconciliationSummary> {
-  const txWhere: Prisma.TransactionWhereInput = {
-    typeKey: 'd',
-    ...(userId ? { userId } : {}),
-    ...(since || until
+  const dateFilter =
+    since || until
       ? { date: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } }
-      : {}),
-  }
+      : {}
 
-  const transactions = await prisma.transaction.findMany({
-    where: txWhere,
-    select: {
-      id: true,
-      phone: true,
-      amount: true,
-      status: true,
-      date: true,
-      providerCost: true,
-    },
-    orderBy: { date: 'desc' },
-  })
+  const userFilter = userId ? { userId } : {}
 
-  const successful = transactions.filter(
-    (t) => t.status === 'Successful'
-  ).length
-  const failed = transactions.filter(
-    (t) => t.status === 'Failed'
-  ).length
-  const pending = transactions.filter(
-    (t) => t.status === 'Pending' || t.status === 'Processing'
-  ).length
+  // Aggregate counts and sums in the database rather than loading every row
+  // into memory — safe on large histories.
+  const [counts, revenue, cost, pendingCount, processingCount] = await Promise.all([
+    // Status counts
+    prisma.transaction.groupBy({
+      by: ['status'],
+      where: { typeKey: 'd', ...userFilter, ...dateFilter },
+      _count: { id: true },
+    }),
+    // Revenue from successful transactions
+    prisma.transaction.aggregate({
+      where: { typeKey: 'd', status: 'Successful', ...userFilter, ...dateFilter },
+      _sum: { amount: true },
+    }),
+    // Provider cost from successful transactions
+    prisma.transaction.aggregate({
+      where: {
+        typeKey: 'd', status: 'Successful',
+        providerCost: { not: null },
+        ...userFilter, ...dateFilter,
+      },
+      _sum: { providerCost: true },
+    }),
+    // Pending count
+    prisma.transaction.count({
+      where: { typeKey: 'd', status: 'Pending', ...userFilter, ...dateFilter },
+    }),
+    // Processing count
+    prisma.transaction.count({
+      where: { typeKey: 'd', status: 'Processing', ...userFilter, ...dateFilter },
+    }),
+  ])
 
-  // Detect duplicates: same phone, same amount within 24h window
-  const duplicates: Set<string> = new Set()
-  const phoneAmountGroups = new Map<
-    string,
-    Array<{ id: string; date: Date }>
-  >()
-  transactions.forEach((t) => {
-    const key = `${t.phone}:${Math.round(Math.abs(t.amount))}`
-    const group = phoneAmountGroups.get(key) ?? []
-    group.push({ id: t.id, date: t.date })
-    phoneAmountGroups.set(key, group)
-  })
+  const totalTransactions = counts.reduce((sum, row) => sum + row._count.id, 0)
+  const successful = counts.find((r) => r.status === 'Successful')?._count.id ?? 0
+  const failed = counts.find((r) => r.status === 'Failed')?._count.id ?? 0
+  const pending = pendingCount + processingCount
 
-  phoneAmountGroups.forEach((group) => {
-    for (let index = 1; index < group.length; index++) {
-      const current = group[index]
-      const earlier = group[index - 1]
-      if (earlier.date.getTime() - current.date.getTime() <= 86_400_000) {
-        duplicates.add(current.id)
-      }
-    }
-  })
-
-  const totalRevenue = transactions
-    .filter((t) => t.status === 'Successful')
-    .reduce((sum, t) => sum + Math.abs(t.amount), 0)
-
-  // Get provider costs for successful transactions
-  const successfulTransactions = transactions.filter(
-    (t) => t.status === 'Successful' && t.providerCost !== null
-  )
-
-  const totalCost = successfulTransactions.reduce(
-    (sum, t) => sum + (t.providerCost ?? 0),
-    0
-  )
-
+  const totalRevenue = Math.abs(revenue._sum.amount ?? 0)
+  const totalCost = Math.abs(cost._sum.providerCost ?? 0)
   const totalProfit = totalRevenue - totalCost
 
+  // Detect genuine duplicates: same (userId, phone, amount, planId) within 5 minutes.
+  // Uses a raw query so the detection stays inside the database.
+  const dupeRows = await prisma.$queryRaw<Array<{ duplicated: bigint }>>`
+    SELECT COUNT(*) AS duplicated
+    FROM (
+      SELECT t.id
+      FROM "Transaction" t
+      INNER JOIN (
+        SELECT "userId", phone, ABS(amount) AS abs_amount, "planId",
+               MIN(date) AS first_date
+        FROM "Transaction"
+        WHERE "typeKey" = 'd'
+          ${userId ? Prisma.sql`AND "userId" = ${userId}` : Prisma.empty}
+          ${since ? Prisma.sql`AND date >= ${since}` : Prisma.empty}
+          ${until ? Prisma.sql`AND date <= ${until}` : Prisma.empty}
+        GROUP BY "userId", phone, ABS(amount), "planId"
+        HAVING COUNT(*) > 1
+      ) dup
+        ON t."userId"  = dup."userId"
+       AND t.phone     = dup.phone
+       AND ABS(t.amount) = dup.abs_amount
+       AND (t."planId" = dup."planId" OR (t."planId" IS NULL AND dup."planId" IS NULL))
+       AND t.date BETWEEN dup.first_date AND dup.first_date + INTERVAL '5 minutes'
+    ) sub
+  `
+
+  const duplicated = Number(dupeRows[0]?.duplicated ?? 0)
   const reconciliationErrors: string[] = []
-  if (duplicates.size > 0) {
+  if (duplicated > 0) {
     reconciliationErrors.push(
-      `${duplicates.size} potential duplicate transactions detected`
+      `${duplicated} potential duplicate transactions detected (same phone/amount/plan within 5 minutes)`
     )
   }
 
   return {
-    totalTransactions: transactions.length,
+    totalTransactions,
     successful,
     failed,
     pending,
-    duplicated: duplicates.size,
+    duplicated,
     totalRevenue,
     totalCost,
     totalProfit,

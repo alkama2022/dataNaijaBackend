@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/auto-buy/run",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/pricing/sync",
+      "schedule": "*/5 * * * *"
+    }
+  ]
+}
