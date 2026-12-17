@@ -123,9 +123,19 @@ export async function refundHeldOrder(
     })
     if (update.count !== 1) return false
     const referral = await reverseReferralForPurchase(tx, transaction.ref)
+
+    // Reverse any activity reward that was granted when the purchase was
+    // settled — clamp to zero so a missing or already-reversed reward row
+    // never produces a negative deduction.
+    const rewardEntry = await tx.financialLedgerEntry.findFirst({
+      where: { transactionId, category: 'activity_reward' },
+      select: { amount: true },
+    })
+    const rewardAmount = Math.max(0, rewardEntry?.amount ?? 0)
+
     await tx.user.update({
       where: { id: transaction.userId },
-      data: { balance: { increment: amount } },
+      data: { balance: { increment: amount - rewardAmount } },
     })
     await tx.financialLedgerEntry.create({
       data: {
@@ -136,7 +146,18 @@ export async function refundHeldOrder(
         metadata: { source: 'admin_manual_refund' },
       },
     })
-    return { referralReversed: referral?.amount ?? 0 }
+    if (rewardAmount > 0) {
+      await tx.financialLedgerEntry.create({
+        data: {
+          transactionId,
+          category: 'reversal',
+          amount: -rewardAmount,
+          reference: transaction.ref + '-reward-reversal',
+          metadata: { source: 'activity_reward_clawback' },
+        },
+      })
+    }
+    return { referralReversed: referral?.amount ?? 0, rewardReversed: rewardAmount }
   })
   if (!refunded) {
     throw new OrderError('This order was already updated. Refresh and try again.')
@@ -153,6 +174,7 @@ export async function refundHeldOrder(
       transactionId,
       customer: transaction.user.fullName,
       referralReversed: refunded.referralReversed,
+      rewardReversed: refunded.rewardReversed,
     },
   })
 
