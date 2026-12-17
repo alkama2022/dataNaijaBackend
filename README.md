@@ -96,26 +96,38 @@ The API will be available at `http://localhost:3000/api/...`
 
 ## Environment Variables
 
+Copy `.env.example` to `.env` and fill in every variable before starting the server.
+Generate random secrets with `openssl rand -hex 32`.
+
 | Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `JWT_SECRET` | Yes | Secret for signing auth tokens (change in production) |
-| `NEXT_PUBLIC_APP_URL` | No | Public URL of the app |
-| `CRON_SECRET` | For Auto-Buy | Shared secret that authorises the scheduler endpoint |
-| `ADMIN_API_KEY` | For the admin API | Shared key that authorises `/api/admin/auto-buy` |
-| `PAYSTACK_SECRET_KEY` | For live wallet funding | Paystack secret key; production funding fails closed if absent |
-| `PAYSTACK_CALLBACK_URL` | For live wallet funding | Optional return URL after hosted checkout |
-| `MONNIFY_BASE_URL` | No | Monnify API base URL (`https://api.monnify.com/api/v1` for production; `https://sandbox.monnify.com/api/v1` for testing). The current backend does not yet process payments through Monnify. |
-| `DATA_PROVIDER_BASE_URL` | For live data delivery | HTTPS base URL for the supplier adapter in production |
-| `DATA_PROVIDER_API_KEY` | For live data delivery | Bearer key for the supplier adapter |
-| `DATA_PROVIDER_NAME` | For live pricing | Stable provider name associated with the configured generic supplier |
-| `DATA_PROVIDER_SYNC_MAX_REQUESTS` | No | Maximum active plans checked by each scheduled price sync (default 25, capped at 250) |
-| `DATA_PROVIDER_RESOLVE_PATH` | No | Supplier endpoint returning the normalized verified-price contract |
-| `CRON_SECRET` | For price sync | Authorizes `POST /api/pricing/sync` |
-| `SMS_PROVIDER_BASE_URL` | For OTP resets | SMS gateway base URL (POST `{to, message}`); password-reset flow fails closed in production when unset |
-| `SMS_PROVIDER_API_KEY` | For OTP resets | Bearer API key for the SMS gateway |
-| `MOBILE_ALLOWED_ORIGINS` | For PWA/mobile web | Comma-separated origins allowed to call the API, for example `https://app.example.com` |
-
+| `DATABASE_URL` | **Yes** | PostgreSQL connection string |
+| `JWT_SECRET` | **Yes** | HS256 signing secret — 32+ random bytes, never commit |
+| `CRON_SECRET` | **Yes** | Authorises `POST /api/auto-buy/run` and `POST /api/pricing/sync` |
+| `ADMIN_API_KEY` | **Yes** | Authorises read-only `/api/admin/auto-buy` endpoints |
+| `PAYMENT_ENCRYPTION_KEY` | **Yes** | 32-byte hex key for AES-256-GCM encryption of bank account details |
+| `KYC_ENCRYPTION_KEY` | **Yes** | 32-byte hex key for AES-256-GCM encryption of BVN/NIN values |
+| `KYC_HASH_KEY` | Recommended | 32-byte hex key for HMAC-SHA256 identity uniqueness (falls back to `JWT_SECRET`) |
+| `KYC_PROVIDER_BASE_URL` | For KYC | Base URL of the identity verification provider |
+| `KYC_PROVIDER_API_KEY` | For KYC | Bearer key for the KYC provider |
+| `KYC_PROVIDER_TIMEOUT_MS` | No | KYC request timeout ms (default 15000) |
+| `PAYSTACK_SECRET_KEY` | For live funding | Paystack secret key; production funding returns 503 if absent |
+| `PAYSTACK_PUBLIC_KEY` | No | Paystack public key (informational) |
+| `PAYSTACK_CALLBACK_URL` | No | Return URL after hosted Paystack checkout |
+| `PAYSTACK_TIMEOUT_MS` | No | Paystack request timeout ms (default 15000) |
+| `DATA_PROVIDER_BASE_URL` | For live data | HTTPS base URL of the VTU/data delivery provider |
+| `DATA_PROVIDER_API_KEY` | For live data | Bearer key for the data provider |
+| `DATA_PROVIDER_NAME` | For live data | Stable name matching the Provider row in the database |
+| `DATA_PROVIDER_RESOLVE_PATH` | No | Resolve-bundle path (default `/resolve-bundle`) |
+| `DATA_PROVIDER_PURCHASE_PATH` | No | Purchase path (default `/purchase`) |
+| `DATA_PROVIDER_VERIFY_PATH` | No | Delivery-verify path (default `/verify-delivery`) |
+| `DATA_PROVIDER_TIMEOUT_MS` | No | Provider request timeout ms (default 15000) |
+| `DATA_PROVIDER_SYNC_MAX_REQUESTS` | No | Plans per pricing-sync run (default 25, max 250) |
+| `SMS_PROVIDER_BASE_URL` | For OTP resets | SMS gateway base URL — `POST {to, message}` |
+| `SMS_PROVIDER_API_KEY` | For OTP resets | Bearer key for the SMS gateway |
+| `SMS_PROVIDER_TIMEOUT_MS` | No | SMS request timeout ms (default 15000) |
+| `MOBILE_ALLOWED_ORIGINS` | For CORS | Comma-separated origins allowed to call `/api/*` |
+| `NEXT_PUBLIC_APP_URL` | No | Public URL of the app (used in links) |
 ## API Endpoints
 
 All authenticated endpoints require `Authorization: Bearer <token>`.
@@ -454,11 +466,12 @@ Point the tests at your own database with `DATABASE_URL`.
 
 ## Deployment
 
-- Deploy the Next.js app to Vercel (zero-config), Railway, or Render.
+- Deploy to **Vercel** (zero-config — `vercel.json` has cron entries), **Railway**, or **Render**.
 - Host PostgreSQL on Neon, Supabase, or Railway.
-- Set `DATABASE_URL` and `JWT_SECRET` in the hosting provider's env dashboard.
-- Build the Flutter release APK: `flutter build apk --release`
-- Update the Flutter `ApiService` base URL to the production backend.
+- Set every variable from the **Environment Variables** table in the hosting provider's secrets dashboard. Never commit `.env`.
+- Apply the database schema: `npx prisma migrate deploy`
+- Build the Flutter APK: `flutter build apk --release`
+- Set `API_BASE_URL` via `--dart-define=API_BASE_URL=https://your-backend.example.com` or update `AppConfig.baseUrl`.
 
 ## Adding a New API Endpoint
 
