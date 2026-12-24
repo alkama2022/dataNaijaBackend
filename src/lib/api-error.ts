@@ -48,8 +48,9 @@ export function createErrorResponse(
   status: number
 ): { body: ApiErrorResponse; status: number } {
   // In production, never forward raw exception messages for internal errors
+  // Always sanitize for production; in dev include full message for debugging
   const safeMessage =
-    process.env.NODE_ENV === 'production' && code === ErrorCode.INTERNAL_ERROR
+    process.env.NODE_ENV === 'production'
       ? 'Internal server error'
       : message
   return {

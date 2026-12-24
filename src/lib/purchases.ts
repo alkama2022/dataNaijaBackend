@@ -803,14 +803,17 @@ export async function purchaseDataBundle(
         )
       }
 
-      const deducted = await tx.user.updateMany({
-        where: {
-          id: input.userId,
-          balance: { gte: priced.quote.sellingPrice },
-        },
-        data: { balance: { decrement: priced.quote.sellingPrice } },
-      })
-      if (deducted.count !== 1) {
+      // Atomic balance check-and-deduct within Prisma transaction.
+      // The transaction serializes operations, so concurrent purchases for the
+      // same user will be queued: only one will succeed in deducting the amount,
+      // the other will find the balance insufficient (count !== 1) and throw.
+      const [user] = await tx.$queryRaw`
+        UPDATE "User"
+        SET balance = balance - ${priced.quote.sellingPrice}
+        WHERE id = ${input.userId} AND balance >= ${priced.quote.sellingPrice}
+        RETURNING balance
+      `
+      if (!user) {
         throw new PurchaseError(
           'insufficient-funds',
           'Not enough balance. Fund your wallet.',
