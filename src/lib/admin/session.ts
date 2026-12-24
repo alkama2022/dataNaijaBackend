@@ -56,7 +56,7 @@ export async function requireAdmin() {
 export function startAdminSession(token: string) {
   cookies().set(ADMIN_COOKIE, token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'strict',
     secure: process.env.NODE_ENV === 'production',
     path: '/',
     maxAge: SESSION_MAX_AGE_SECONDS,

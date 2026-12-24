@@ -52,6 +52,12 @@ export function middleware(request: NextRequest) {
   // ── Security headers shared by all routes ──────────────────────────────
   response.headers.set('X-Content-Type-Options', 'nosniff')
   response.headers.set('Referrer-Policy', 'no-referrer')
+  if (process.env.NODE_ENV === 'production') {
+    response.headers.set(
+      'Strict-Transport-Security',
+      'max-age=31536000; includeSubDomains'
+    )
+  }
 
   // ── API-specific: CORS ─────────────────────────────────────────────────
   if (isApi) {

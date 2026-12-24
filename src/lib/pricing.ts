@@ -419,7 +419,10 @@ export async function createCustomerPriceQuote(input: {
   return { quote, calculated }
 }
 
-export async function getPublicDataPrices() {
+const PUBLIC_PRICES_CACHE_TTL_MS = 60_000
+let _publicPricesCache: { result: Awaited<ReturnType<typeof _fetchPublicDataPrices>>; at: number } | null = null
+
+async function _fetchPublicDataPrices() {
   const plans = await prisma.dataPlan.findMany({
     where: { isActive: true, network: { isActive: true } },
     include: { network: true },
@@ -468,6 +471,16 @@ export async function getPublicDataPrices() {
     }
   }
   return results
+}
+
+export async function getPublicDataPrices() {
+  const now = Date.now()
+  if (_publicPricesCache && now - _publicPricesCache.at < PUBLIC_PRICES_CACHE_TTL_MS) {
+    return _publicPricesCache.result
+  }
+  const result = await _fetchPublicDataPrices()
+  _publicPricesCache = { result, at: now }
+  return result
 }
 
 export async function getQuoteForPurchase(input: {

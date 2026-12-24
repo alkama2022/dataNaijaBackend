@@ -2,11 +2,14 @@
   "crons": [
     {
       "path": "/api/auto-buy/run",
-      "schedule": "* * * * *"
+      "schedule": "*/5 * * * *"
     },
     {
       "path": "/api/pricing/sync",
       "schedule": "*/5 * * * *"
     }
-  ]
+  ],
+  "functions": {
+    "src/app/api/auto-buy/run/route.ts": { "maxDuration": 60 }
+  }
 }
