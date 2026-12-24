@@ -806,13 +806,13 @@ export async function purchaseDataBundle(
       // Atomic balance check-and-deduct within Prisma transaction.
       // The transaction serializes operations, so concurrent purchases for the
       // same user will be queued: only one will succeed in deducting the amount,
-      // the other will find the balance insufficient (count !== 1) and throw.
-      const [user] = await tx.$queryRaw`
-        UPDATE "User"
-        SET balance = balance - ${priced.quote.sellingPrice}
-        WHERE id = ${input.userId} AND balance >= ${priced.quote.sellingPrice}
-        RETURNING balance
-      `
+      // the other will find the balance insufficient and throw.
+      const result = await tx.$queryRaw<
+        Array<{ balance: number }>
+      >`UPDATE "User" SET balance = balance - ${priced.quote.sellingPrice} WHERE id = ${input.userId} AND balance >= ${priced.quote.sellingPrice} RETURNING balance`
+
+      const user = result?.[0]
+
       if (!user) {
         throw new PurchaseError(
           'insufficient-funds',
