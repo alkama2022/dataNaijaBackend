@@ -69,11 +69,9 @@ npm run dev
 ```
 
 The build command generates Prisma Client but does not change the database.
-After deploying a schema change, apply the schema to the configured PostgreSQL
-database before using routes or admin pages that query the new fields/tables.
-This project has an existing database baseline created with `prisma db push`;
-do not use `prisma migrate deploy` until that baseline has been formally
-baselined in Prisma Migrate.
+Before starting a migrated deployment, run `npm run db:deploy` with the production
+`DATABASE_URL`. If the database was originally created with `prisma db push` rather
+than Prisma Migrate, baseline the existing database before using `db:deploy`.
 
 ### Applying the dynamic-pricing schema on Render
 
